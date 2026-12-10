@@ -20,16 +20,52 @@ import pytest
 
 HARNESS = Path(__file__).resolve().parent.parent
 PIPELINE = HARNESS.parent  # the jais-3-evals repo root, when we are a submodule of it
+FORK = PIPELINE / "lm-evaluation-harness"  # the lm-eval fork the pipeline ships
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
 # Import mt_eval from this checkout rather than whichever copy pip installed, so the tests
 # validate the code you are editing. Mirrors the PYTHONPATH override documented in README.
-if str(HARNESS) not in sys.path:
-    sys.path.insert(0, str(HARNESS))
+# Likewise import lm_eval from the sibling fork, which is what the pipeline installs.
+for path in (FORK, HARNESS):
+    if path.is_dir() and str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 BENCHMARK_PATH = Path(
     os.environ.get("LOCAL_BENCHMARK_PATH", "/jais3/data/jais_2/benchmarks")
 )
+
+# Gold labels: a real Qwen3.5-4B (thinking) run of every multi-turn task. The gold tests
+# replay its completions and check that our prompts and records reproduce it.
+GOLD_DIR = Path(
+    os.environ.get(
+        "MT_EVAL_GOLD_DIR",
+        "/lustre/scratch/users/mostafa.awad/jais3/test_benchmarks/Qwen/Qwen3.5-4B_thinking_high",
+    )
+)
+
+# Hub tokenizers whose chat templates the history tests render (CPU only). One per template
+# family the pipeline evaluates; absent ones are skipped.
+TEMPLATE_MODELS = [
+    "Qwen/Qwen3.5-4B",
+    "Qwen/Qwen3-4B",
+    "inception42/Jais-3-0.9B",
+    "IFM/K2-Horizon-7B",
+    "LLM360/K2-Think-V2",
+    "LLM360/K2-V2-Instruct",
+    "allenai/Olmo-3-32B-Think",
+    "google/gemma-4-E4B-it",
+    "TheFinAI/Fin-o1-14B",
+]
+
+
+def _judge_importable() -> bool:
+    if str(PIPELINE) not in sys.path:
+        sys.path.insert(0, str(PIPELINE))
+    try:
+        import judge_registry.utils  # noqa: F401
+    except Exception:
+        return False
+    return True
 
 # One checkpoint per template family: ifm/bbq, and xllm/sft.
 FAMILY_CKPTS = [
@@ -49,13 +85,28 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "needs_checkpoints: requires a real tokenizer from /jais3/checkpoints"
     )
+    config.addinivalue_line(
+        "markers", "needs_gold: requires the gold samples under MT_EVAL_GOLD_DIR"
+    )
+    config.addinivalue_line(
+        "markers", "needs_judge: requires an importable judge_registry (torch, vllm)"
+    )
 
 
 def pytest_collection_modifyitems(config, items):
     """Skip a marked test when its prerequisite is missing, with the reason spelled out."""
     have_benchmarks = BENCHMARK_PATH.is_dir()
     have_pipeline = (PIPELINE / "configs.py").is_file()
+    have_gold = GOLD_DIR.is_dir()
+    have_judge = None  # resolved lazily: importing the judge is slow
     for item in items:
+        if "needs_gold" in item.keywords and not have_gold:
+            item.add_marker(pytest.mark.skip(reason=f"no gold samples at {GOLD_DIR}"))
+        if "needs_judge" in item.keywords:
+            if have_judge is None:
+                have_judge = _judge_importable()
+            if not have_judge:
+                item.add_marker(pytest.mark.skip(reason="judge_registry is not importable here"))
         if "needs_benchmarks" in item.keywords and not have_benchmarks:
             item.add_marker(pytest.mark.skip(reason=f"no benchmark data at {BENCHMARK_PATH}"))
         if "needs_pipeline" in item.keywords and not have_pipeline:

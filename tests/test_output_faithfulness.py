@@ -131,6 +131,7 @@ def test_samples_filename_matches_the_resume_regex(task):
 
 
 @pytest.mark.needs_pipeline
+@pytest.mark.needs_judge
 def test_get_taskname_agrees_with_the_pipeline(pipeline_on_path):
     """Assert against the real implementation, not our restatement of it."""
     from judge_registry.utils import get_taskname
@@ -140,6 +141,7 @@ def test_get_taskname_agrees_with_the_pipeline(pipeline_on_path):
 
 
 @pytest.mark.needs_pipeline
+@pytest.mark.needs_judge
 def test_reference_record_survives_the_judge_response_extraction(
     pipeline_on_path, reference_thinking
 ):

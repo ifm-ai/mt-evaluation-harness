@@ -134,6 +134,7 @@ def test_writer_resolves_output_path_like_the_tracker(mock_run, tmp_path):
 
 
 @pytest.mark.needs_pipeline
+@pytest.mark.needs_judge
 def test_multichallenge_judge_prompt_builds_from_our_records(
     mock_run, tmp_path, pipeline_on_path
 ):
