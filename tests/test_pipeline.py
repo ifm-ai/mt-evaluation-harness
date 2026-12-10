@@ -100,8 +100,9 @@ def run(cmd, out_dir, monkeypatch):
         ("instruct", "inception42/Jais-3-0.9B", {}, DEFAULT_MAX_MODEL_LEN),
         ("think", "Qwen/Qwen3.5-4B", {"max_model_len": -1}, DEFAULT_MAX_MODEL_LEN),
         ("think", "Qwen/Qwen3.5-4B", {"max_model_len": 16384}, 16384),
+        ("think", "Qwen/Qwen3.5-4B", {"truncation": "left", "min_gen_toks": 512}, DEFAULT_MAX_MODEL_LEN),
     ],
-    ids=["think", "instruct-jais3", "max-model-len-auto", "max-model-len-16k"],
+    ids=["think", "instruct-jais3", "max-model-len-auto", "max-model-len-16k", "truncation-left"],
 )
 def test_every_eval_py_command_runs(
     pipeline, tmp_path, monkeypatch, ckpt_type, ckpt, overrides, window
@@ -112,6 +113,10 @@ def test_every_eval_py_command_runs(
     )
     for i, ((harness, model_args, gen_args), tasks) in enumerate(groups):
         assert harness == "mt_eval"
+        sent = json.loads(model_args)
+        # eval.py's window and prompt-fitting flags reach mt-eval
+        assert sent["max_model_len"] == (args.max_model_len or -1)
+        assert (sent["truncation_side"], sent["min_gen_toks"]) == (args.truncation, args.min_gen_toks)
         cmd = pipeline.helpers.create_eval_cmd(
             tasks, harness, model_args, gen_args, tmp_path,
             seed=args.seed, limit=args.limit, lm_eval_verbosity=args.lm_eval_verbosity,
@@ -123,7 +128,8 @@ def test_every_eval_py_command_runs(
             for record in records:
                 meta = record["generation_metadata"][0][0]
                 assert meta["max_model_len"] == window, task
-                assert meta["think_end_token"] == json.loads(model_args)["think_end_token"]
+                assert meta["think_end_token"] == sent["think_end_token"]
+                assert meta["requested_max_gen_toks"] >= meta["max_gen_toks"]
 
 
 def test_eval_py_dummy_command_runs(pipeline, tmp_path, monkeypatch):
