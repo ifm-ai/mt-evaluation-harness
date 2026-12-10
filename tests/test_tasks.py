@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mt_eval.model import Generation
+from mt_eval.models.multiturn import Generation
 from mt_eval.tasks import get_task
 
 from .conftest import save_with_tracker

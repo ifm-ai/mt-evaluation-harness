@@ -68,7 +68,7 @@ Judge and merge as usual afterwards.
 
 ### Dummy engine (CPU, no vLLM)
 
-`--model dummy` swaps only the vLLM engine for `mt_eval/dummy.py`: the real tokenizer and chat
+`--model dummy` swaps only the vLLM engine for `mt_eval/models/dummy.py`: the real tokenizer and chat
 template still build every prompt, so the files have the same layout as a real run. The dummy
 answers `dummy reasoning <n>` + the template's closing tag + `dummy answer <n>` when the prompt
 thinks, `dummy answer <n>` otherwise, and cuts at `max_gen_toks` (`finish_reason: length`).
@@ -93,13 +93,15 @@ window, `per_turn` is divided instead. Single-turn tasks are unaffected.
 
 ```
 mt_eval/
-  __main__.py    lm-eval-compatible CLI (python -m mt_eval)
-  model.py       MultiTurnLM: engine (vLLM or dummy) + tokenizer, chat template, stop
-                 handling, context fitting, completion metadata
-  dummy.py       DummyLLM: CPU stand-in for vllm.LLM (--model dummy)
-  thinking.py    ThinkingFormat (read from the template), trace/answer split, history messages
-  io.py          sample records + results dict, written by lm_eval's EvaluationTracker
-  tasks/         registry + base Task; one directory per benchmark, importing it registers it
+  __main__.py      lm-eval-compatible CLI (python -m mt_eval): parse, build the model, save
+  evaluator.py     run tasks -> results dict + sample records (like lm_eval.evaluator)
+  io.py            sample records + results dict, written by lm_eval's EvaluationTracker
+  models/          laid out like lm_eval.models
+    multiturn.py   MultiTurnLM: engine (vLLM or dummy) + tokenizer, chat template, stop
+                   handling, context fitting, completion metadata
+    dummy.py       DummyLLM: CPU stand-in for vllm.LLM (--model dummy)
+    thinking.py    ThinkingFormat (read from the template), trace/answer split, history messages
+  tasks/           registry + base Task; one directory per benchmark, importing it registers it
 pyproject.toml   packaging + the mt-eval console script
 tests/           pytest suite; tests/testdata holds the fixtures
 ```
@@ -107,7 +109,7 @@ tests/           pytest suite; tests/testdata holds the fixtures
 ## Thinking and grading policy
 
 What a thinking generation contributes to history versus to judging. History is
-`mt_eval/thinking.py`; grading is `judge_registry/utils.py` in the parent repo.
+`mt_eval/models/thinking.py`; grading is `judge_registry/utils.py` in the parent repo.
 
 ### Reading the format from the template
 

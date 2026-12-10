@@ -3,7 +3,7 @@ given the GOLD A1 as context; Round 2 answers Q1 then Q2 self-conditioned on its
 per question, Round 2 carrying its follow-up in doc["model_answer_2"] so the judge scores both."""
 
 from .. import Task, read_jsonl, register
-from ...thinking import ThinkingHistory
+from ...models.thinking import ThinkingHistory
 
 
 class AraGenBase(Task):

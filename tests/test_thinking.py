@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from mt_eval.model import Generation, postprocess_response_text
-from mt_eval.thinking import ThinkingHistory, missing_close_trace, split_trace
+from mt_eval.models.multiturn import Generation, postprocess_response_text
+from mt_eval.models.thinking import ThinkingHistory, missing_close_trace, split_trace
 
 from .conftest import PIPELINE, TEMPLATE_MODELS, build_model
 

@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from mt_eval.dummy import DummyLLM
+from mt_eval.models.dummy import DummyLLM
 
 GOLD_TASKS = (
     "multichallenge",

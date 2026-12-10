@@ -1,7 +1,7 @@
 import json
 
 from .. import Task, read_jsonl, register
-from ...thinking import ThinkingHistory, missing_close_trace, split_trace
+from ...models.thinking import ThinkingHistory, missing_close_trace, split_trace
 from .utils import import_ifeval, print_summary, results_entry, score_records
 
 

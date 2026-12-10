@@ -21,9 +21,9 @@ import time
 from lm_eval.loggers import EvaluationTracker
 from lm_eval.utils import simple_parse_args_string
 
-from .io import build_results_dict
-from .model import MultiTurnLM, parse_model_args
-from .tasks import TASK_REGISTRY, get_task
+from .evaluator import evaluate
+from .models import MultiTurnLM, parse_model_args
+from .tasks import TASK_REGISTRY
 
 
 def parse_args():
@@ -100,21 +100,6 @@ def main():
         engine=args.model, system_instruction=args.system_instruction, **model_args
     )
 
-    samples_by_task, task_results, task_configs = {}, {}, {}
-    task_versions, higher_is_better, n_samples = {}, {}, {}
-    for name in task_names:
-        task = get_task(name, benchmark_path=args.benchmark_path, limit=args.limit)
-        samples = task.run(model, gen_kwargs)
-        samples_by_task[name] = samples
-        # MT-Bench emits 2 records per question; n-samples counts records, like lm-eval
-        # counts requests' docs
-        task_results[name] = task.results_entry(len(samples))
-        task_configs[name] = task.task_config()
-        task_versions[name] = task.VERSION
-        higher_is_better[name] = task.higher_is_better()
-        n_samples[name] = {"original": len(samples), "effective": len(samples)}
-        print(f"[mt_eval] {name}: {len(samples)} sample records", flush=True)
-
     config_block = {
         "model": args.model,
         "model_args": model_args,
@@ -130,14 +115,13 @@ def main():
         "torch_seed": args.seed,
         "fewshot_seed": args.seed,
     }
-    results = build_results_dict(
+    results, samples_by_task = evaluate(
         model,
-        task_results=task_results,
-        task_configs=task_configs,
-        task_versions=task_versions,
-        higher_is_better=higher_is_better,
-        n_samples=n_samples,
-        config_block=config_block,
+        task_names,
+        gen_kwargs,
+        config_block,
+        benchmark_path=args.benchmark_path,
+        limit=args.limit,
         start_unix=start_unix,
     )
 

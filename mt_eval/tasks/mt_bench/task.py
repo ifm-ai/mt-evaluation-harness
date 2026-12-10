@@ -18,7 +18,7 @@ MT-Bench-Arabic is the same task over MT_Bench_arabic/ (same file layout).
 """
 
 from .. import Task, read_jsonl, register
-from ...thinking import ThinkingHistory
+from ...models.thinking import ThinkingHistory
 
 
 class MTBenchBase(Task):

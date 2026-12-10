@@ -77,7 +77,7 @@ class Generation:
 class MultiTurnLM:
     """vLLM offline engine + tokenizer, driven by the same model_args the pipeline builds.
 
-    engine="dummy" replaces only the vLLM engine (mt_eval.dummy.DummyLLM, CPU, no weights);
+    engine="dummy" replaces only the vLLM engine (mt_eval.models.dummy.DummyLLM, CPU, no weights);
     everything else runs as in a real run.
 
     Wrapper-consumed keys (same names/defaults as the fork's VLLM class): pretrained,

@@ -15,7 +15,7 @@ and writes acc,none = pass-rate.
 """
 
 from .. import Task, read_jsonl, register
-from ...thinking import ThinkingHistory
+from ...models.thinking import ThinkingHistory
 
 
 @register

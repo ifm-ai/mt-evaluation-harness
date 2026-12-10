@@ -59,7 +59,7 @@ TEMPLATE_MODELS = [
 
 def build_model(**model_args):
     """A real MultiTurnLM (tokenizer, template, thinking format) on the CPU dummy engine."""
-    from mt_eval.model import MultiTurnLM
+    from mt_eval.models import MultiTurnLM
 
     return MultiTurnLM(engine="dummy", **model_args)
 
