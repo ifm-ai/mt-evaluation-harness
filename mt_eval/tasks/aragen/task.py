@@ -15,7 +15,7 @@ class AraGenBase(Task):
         return rows[: self.limit] if self.limit else rows
 
     def run(self, model, cli_gen_kwargs: dict) -> list:
-        rows = self.load_docs()
+        rows = self.docs()
         gen_kwargs = self.merged_gen_kwargs(cli_gen_kwargs)
         print(f"[mt_eval] {self.NAME}: {len(rows)} questions (rounds "
               f"{sorted({r.get('Round', 0) for r in rows})})", flush=True)

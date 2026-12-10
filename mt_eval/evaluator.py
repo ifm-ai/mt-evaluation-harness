@@ -11,21 +11,27 @@ from .io import build_results_dict
 from .tasks import get_task
 
 
+def load_tasks(task_names: list, benchmark_path=None, limit: int = None) -> list:
+    """The tasks, in order, with their data already read (raises if any file is missing)."""
+    tasks = [get_task(name, benchmark_path=benchmark_path, limit=limit) for name in task_names]
+    for task in tasks:
+        task.docs()
+    return tasks
+
+
 def evaluate(
     model,
-    task_names: list,
+    tasks: list,
     gen_kwargs: dict,
     config_block: dict,
-    benchmark_path=None,
-    limit: int = None,
     start_unix: float = None,
 ):
-    """(results dict, {task: sample records}) for `task_names`, in order."""
+    """(results dict, {task: sample records}) for `tasks` (from load_tasks), in order."""
     start_unix = time.time() if start_unix is None else start_unix
     samples_by_task, task_results, task_configs = {}, {}, {}
     task_versions, higher_is_better, n_samples = {}, {}, {}
-    for name in task_names:
-        task = get_task(name, benchmark_path=benchmark_path, limit=limit)
+    for task in tasks:
+        name = task.NAME
         samples = task.run(model, gen_kwargs)
         samples_by_task[name] = samples
         # MT-Bench emits 2 records per question; n-samples counts records, like lm-eval

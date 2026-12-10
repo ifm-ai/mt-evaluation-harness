@@ -68,11 +68,19 @@ class Task:
     def __init__(self, benchmark_path: Path = None, limit: int = None):
         self.benchmark_path = Path(benchmark_path or LOCAL_BENCHMARK_PATH)
         self.limit = limit
+        self._docs = None
 
     # ------------------------------------------------------------------ interface
 
     def load_docs(self) -> list:
         raise NotImplementedError
+
+    def docs(self) -> list:
+        """load_docs(), read once: the CLI reads every task's data before the model starts,
+        so missing data fails in seconds instead of after loading the model."""
+        if self._docs is None:
+            self._docs = self.load_docs()
+        return self._docs
 
     def run(self, model, cli_gen_kwargs: dict) -> list:
         """Generate everything for this task; return the list of sample records."""

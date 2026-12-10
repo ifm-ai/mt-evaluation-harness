@@ -50,7 +50,7 @@ class MultiIF(Task):
         return [_parse_conversation(row) for row in rows]
 
     def run(self, model, cli_gen_kwargs: dict) -> list:
-        convs = self.load_docs()
+        convs = self.docs()
         gen_kwargs = self.merged_gen_kwargs(cli_gen_kwargs)
         max_turns = max((c["num_turns"] for c in convs), default=0)
         print(

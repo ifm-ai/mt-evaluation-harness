@@ -29,7 +29,7 @@ class MultiChallenge(Task):
         return docs[: self.limit] if self.limit else docs
 
     def run(self, model, cli_gen_kwargs: dict) -> list:
-        docs = self.load_docs()
+        docs = self.docs()
         gen_kwargs = self.merged_gen_kwargs(cli_gen_kwargs)
         print(f"[mt_eval] {self.NAME}: {len(docs)} conversations", flush=True)
 

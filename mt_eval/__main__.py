@@ -19,12 +19,15 @@ continuous batching handles scheduling, and multi-turn tasks are always chat-tem
 """
 
 import argparse
+import os
+import sys
 import time
+import traceback
 
 from lm_eval.loggers import EvaluationTracker
 from lm_eval.utils import setup_logging, simple_parse_args_string
 
-from .evaluator import evaluate
+from .evaluator import evaluate, load_tasks
 from .models import MultiTurnLM, parse_model_args
 from .tasks import TASK_REGISTRY
 
@@ -105,7 +108,10 @@ def main():
                 f"Unknown task {name!r}. Available: {sorted(TASK_REGISTRY)}"
             )
     if args.use_cache:
-        print(f"[mt_eval] NOTE: --use_cache {args.use_cache} is ignored (no response cache)", flush=True)
+        print(
+            f"[mt_eval] NOTE: --use_cache {args.use_cache} is ignored (no response cache)",
+            flush=True,
+        )
     if not args.apply_chat_template:
         print(
             "[mt_eval] NOTE: multi-turn tasks are always chat-templated "
@@ -118,47 +124,53 @@ def main():
         model_args["trust_remote_code"] = True
     model_args.setdefault("seed", args.seed)
 
-    model = MultiTurnLM(
-        engine=args.model, system_instruction=args.system_instruction, **model_args
-    )
+    # read every task's data before the model starts: a missing file fails in seconds
+    tasks = load_tasks(task_names, benchmark_path=args.benchmark_path, limit=args.limit)
 
-    config_block = {
-        "model": args.model,
-        "model_args": model_args,
-        "batch_size": str(args.batch_size),
-        "batch_sizes": [],
-        "device": args.device,
-        "use_cache": args.use_cache,
-        "limit": args.limit,
-        "bootstrap_iters": 100000,
-        "gen_kwargs": gen_kwargs,
-        "random_seed": args.seed,
-        "numpy_seed": args.seed,
-        "torch_seed": args.seed,
-        "fewshot_seed": args.seed,
-    }
-    results, samples_by_task = evaluate(
-        model,
-        task_names,
-        gen_kwargs,
-        config_block,
-        benchmark_path=args.benchmark_path,
-        limit=args.limit,
-        start_unix=start_unix,
-    )
+    try:
+        model = MultiTurnLM(
+            engine=args.model, system_instruction=args.system_instruction, **model_args
+        )
 
-    chat_template = model.tokenizer.chat_template
-    tracker.general_config_tracker.log_experiment_args(
-        model_source=args.model,
-        model_args=model_args,
-        system_instruction=args.system_instruction,
-        chat_template=chat_template if isinstance(chat_template, str) else None,
-        fewshot_as_multiturn=False,
-    )
-    tracker.save_results_aggregated(results=results, samples=samples_by_task)
-    for name in task_names:
-        tracker.save_results_samples(task_name=name, samples=samples_by_task[name])
-    print(f"[mt_eval] wrote results and samples to {args.output_path}", flush=True)
+        config_block = {
+            "model": args.model,
+            "model_args": model_args,
+            "batch_size": str(args.batch_size),
+            "batch_sizes": [],
+            "device": args.device,
+            "use_cache": args.use_cache,
+            "limit": args.limit,
+            "bootstrap_iters": 100000,
+            "gen_kwargs": gen_kwargs,
+            "random_seed": args.seed,
+            "numpy_seed": args.seed,
+            "torch_seed": args.seed,
+            "fewshot_seed": args.seed,
+        }
+        results, samples_by_task = evaluate(
+            model, tasks, gen_kwargs, config_block, start_unix=start_unix
+        )
+
+        chat_template = model.tokenizer.chat_template
+        tracker.general_config_tracker.log_experiment_args(
+            model_source=args.model,
+            model_args=model_args,
+            system_instruction=args.system_instruction,
+            chat_template=chat_template if isinstance(chat_template, str) else None,
+            fewshot_as_multiturn=False,
+        )
+        tracker.save_results_aggregated(results=results, samples=samples_by_task)
+        for name in task_names:
+            tracker.save_results_samples(task_name=name, samples=samples_by_task[name])
+        print(f"[mt_eval] wrote results and samples to {args.output_path}", flush=True)
+    except BaseException:
+        # vLLM's engine runs in a child process; after an error, a normal interpreter exit can
+        # hang waiting for it, so the Slurm job never ends and keeps its GPUs. Exit directly:
+        # the job script then ends and Slurm stops the engine process with it.
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
 
 
 if __name__ == "__main__":

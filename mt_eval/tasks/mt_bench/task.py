@@ -40,7 +40,7 @@ class MTBenchBase(Task):
         return questions[: self.limit] if self.limit else questions
 
     def run(self, model, cli_gen_kwargs: dict) -> list:
-        questions = self.load_docs()
+        questions = self.docs()
         gen_kwargs = self.merged_gen_kwargs(cli_gen_kwargs)
         print(
             f"[mt_eval] {self.NAME}: {len(questions)} questions x 2 self-conditioned turns",
