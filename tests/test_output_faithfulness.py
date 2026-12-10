@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from mt_eval.io import make_sample_record
-from mt_eval.model import THINKING_CLOSING_TAGS
 
 from .conftest import save_with_tracker
 
@@ -101,8 +100,8 @@ def rejoined(reference_thinking):
         + "\n\n"
         + reference_thinking["resps"][0][0]
     )
-    matches = list(re.finditer(THINKING_CLOSING_TAGS, raw))
-    assert matches, "the reference's own closing tag must match THINKING_CLOSING_TAGS"
+    matches = list(re.finditer(metadata["think_end_token"], raw))
+    assert matches, "the reference's own closing tag must match its think_end_token"
     return raw, matches[-1], metadata
 
 

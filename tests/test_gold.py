@@ -11,41 +11,20 @@ Two configurations:
   so the prompts must not change either.
 """
 
-import sys
 import tempfile
-from contextlib import contextmanager
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from mt_eval.model import MultiTurnLM
 from mt_eval.tasks import get_task
 
-from .conftest import BENCHMARK_PATH, GOLD_DIR, save_with_tracker
+from .conftest import BENCHMARK_PATH, GOLD_DIR, build_model, save_with_tracker
 from .gold import GOLD_TASKS, ReplayLLM, asserted, compare_records, first_difference, load_gold
 
 pytestmark = [pytest.mark.needs_gold, pytest.mark.needs_benchmarks]
 
 EFFORTS = [None, "high"]
 _RUNS = {}
-
-
-@contextmanager
-def replay_vllm(engine):
-    """Make `from vllm import LLM, SamplingParams` resolve to the replay engine."""
-    stub = ModuleType("vllm")
-    stub.LLM = lambda **kwargs: engine
-    stub.SamplingParams = lambda **kwargs: SimpleNamespace(**kwargs)
-    previous = sys.modules.get("vllm")
-    sys.modules["vllm"] = stub
-    try:
-        yield
-    finally:
-        if previous is None:
-            sys.modules.pop("vllm", None)
-        else:
-            sys.modules["vllm"] = previous
 
 
 @pytest.fixture(scope="module")
@@ -56,45 +35,23 @@ def gold():
 def run(task, effort, gold):
     """(our records as written to disk, replay engine) for one task/configuration, once."""
     if (task, effort) not in _RUNS:
-        from transformers import AutoTokenizer
-
         records, config = gold
         model_args = dict(config["model_args"])
         if effort:
             model_args["chat_template_args"] = {"reasoning_effort": effort}
-        tokenizer = AutoTokenizer.from_pretrained(model_args["pretrained"])
-        engine = ReplayLLM(tokenizer, records[task], model_args["max_model_len"])
-        with replay_vllm(engine):
-            model = MultiTurnLM(**model_args)
-            samples = get_task(task, benchmark_path=BENCHMARK_PATH).run(
-                model, dict(config["gen_kwargs"])
-            )
+        model = build_model(**model_args)
+        model.llm = engine = ReplayLLM(model, records[task])
+        samples = get_task(task, benchmark_path=BENCHMARK_PATH).run(
+            model, dict(config["gen_kwargs"])
+        )
         with tempfile.TemporaryDirectory() as out_dir:
             written = save_with_tracker({task: samples}, Path(out_dir))[task]
         _RUNS[(task, effort)] = (written, engine)
     return _RUNS[(task, effort)]
 
 
-# Baseline failures, recorded before the history refactor (strict: fixing one fails the
-# run until it is removed from here).
-# * multichallenge: the empty-tag wrap keeps a leading space the template would have trimmed
-#   in 2 scripted assistant turns (docs 98, 214).
-# * multi_if: a turn that never closed its thinking goes back into history as its raw trace
-#   (up to ~262K tokens), which overflows the window and is silently left-truncated.
-KNOWN_FAILURES = {
-    ("multichallenge", "high"): "empty-tag wrap changes scripted-turn whitespace",
-    ("multi_if", "high"): "unfinished traces are fed back as history content",
-}
-
 CELLS = [
-    pytest.param(
-        task,
-        effort,
-        id=f"{task}-effort={effort}",
-        marks=[pytest.mark.xfail(reason=KNOWN_FAILURES[(task, effort)], strict=True)]
-        if (task, effort) in KNOWN_FAILURES
-        else [],
-    )
+    pytest.param(task, effort, id=f"{task}-effort={effort}")
     for task in GOLD_TASKS
     for effort in EFFORTS
 ]

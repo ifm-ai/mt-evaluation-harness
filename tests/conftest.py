@@ -1,11 +1,10 @@
 """Shared fixtures and markers for the mt_eval test suite.
 
-Three tiers, so the fast tier runs anywhere:
+Tiers, so the fast tier runs anywhere:
 
 * unmarked        — pure unit tests. No GPU, no cluster paths, no network.
 * needs_benchmarks — reads the real benchmark files under LOCAL_BENCHMARK_PATH.
 * needs_pipeline   — imports the parent jais-3-evals repo (configs, judge_registry).
-* needs_checkpoints — loads a real tokenizer from /jais3 (still CPU-only, no vLLM).
 
 Marked tests skip themselves when what they need is absent, so a plain `pytest` is green
 off-cluster and the same command exercises everything on it.
@@ -58,6 +57,13 @@ TEMPLATE_MODELS = [
 ]
 
 
+def build_model(**model_args):
+    """A real MultiTurnLM (tokenizer, template, thinking format) on the CPU dummy engine."""
+    from mt_eval.model import MultiTurnLM
+
+    return MultiTurnLM(engine="dummy", **model_args)
+
+
 def save_with_tracker(samples_by_task: dict, out_dir: Path, results: dict = None) -> dict:
     """Write records through lm-eval's EvaluationTracker, as mt_eval's CLI does, and read
     the samples files back: {task: [record, ...]} exactly as they land on disk."""
@@ -95,13 +101,6 @@ def _judge_importable() -> bool:
         return False
     return True
 
-# One checkpoint per template family: ifm/bbq, and xllm/sft.
-FAMILY_CKPTS = [
-    "/jais3/checkpoints/bbq-4b-mid3_v3-final",
-    "/jais3/checkpoints/jais3_experiments/sft_eval/"
-    "A8_A8x5c17191lbWikipedia_cb_sft_reasoningv9.1_globalShuffle_checkpoint_5521_to_hf",
-]
-
 
 def pytest_configure(config):
     config.addinivalue_line(
@@ -109,9 +108,6 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers", "needs_pipeline: requires the parent jais-3-evals repo on sys.path"
-    )
-    config.addinivalue_line(
-        "markers", "needs_checkpoints: requires a real tokenizer from /jais3/checkpoints"
     )
     config.addinivalue_line(
         "markers", "needs_gold: requires the gold samples under MT_EVAL_GOLD_DIR"
@@ -139,12 +135,6 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=f"no benchmark data at {BENCHMARK_PATH}"))
         if "needs_pipeline" in item.keywords and not have_pipeline:
             item.add_marker(pytest.mark.skip(reason=f"no jais-3-evals repo at {PIPELINE}"))
-        if "needs_checkpoints" in item.keywords:
-            missing = [p for p in FAMILY_CKPTS if not Path(p).exists()]
-            if missing:
-                item.add_marker(
-                    pytest.mark.skip(reason=f"checkpoint not present: {missing[0]}")
-                )
 
 
 @pytest.fixture(scope="session")

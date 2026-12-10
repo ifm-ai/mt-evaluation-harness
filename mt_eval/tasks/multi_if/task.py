@@ -65,37 +65,36 @@ class MultiIF(Task):
         # generations[conv_idx][turn_idx] -> Generation, for present turns only
         generations = [[None] * c["num_turns"] for c in convs]
 
-        # History assistant turns go through ThinkingHistory, the one path shared with
-        # mt_bench/multichallenge: it picks the template's thinking field (ifm/bbq REQUIRE one),
-        # neutralises the empty-tag wrap while that field is in use, and restores it on exit.
-        with ThinkingHistory(model) as history:
-            for turn_idx in range(max_turns):
-                active = [i for i, c in enumerate(convs) if turn_idx < c["num_turns"]]
-                batch = []
-                for i in active:
-                    histories[i].append(
-                        {"role": "user", "content": convs[i]["user_prompts"][turn_idx]}
-                    )
-                    batch.append(histories[i])
-                print(
-                    f"[mt_eval] {self.NAME}: turn {turn_idx + 1} -> {len(active)} conversations",
-                    flush=True,
+        # History assistant turns go through ThinkingHistory, the one path shared with the
+        # other tasks: answer as content, trace in the template's thinking field.
+        history = ThinkingHistory(model)
+        for turn_idx in range(max_turns):
+            active = [i for i, c in enumerate(convs) if turn_idx < c["num_turns"]]
+            batch = []
+            for i in active:
+                histories[i].append(
+                    {"role": "user", "content": convs[i]["user_prompts"][turn_idx]}
                 )
-                outputs = model.generate_batch(batch, gen_kwargs)
-                for i, gen in zip(active, outputs):
-                    # Build the history message BEFORE touching the generation: it reads the
-                    # untouched text/raw/metadata to decide trace-vs-answer.
-                    histories[i].append(history.from_generation(gen))
-                    # What the IFEval checkers verify: the final answer, or — when thinking
-                    # never closed — the raw trace as the fallback response (policy rule 3),
-                    # which also shows up as `no_close_tag` in the scoring diagnostics.
-                    unfinished = missing_close_trace(gen, getattr(model, "think_end_token", None))
-                    if unfinished is not None:
-                        gen.text = unfinished
-                    else:
-                        _, answer = split_trace(gen, getattr(model, "think_end_token", None))
-                        gen.text = answer
-                    generations[i][turn_idx] = gen
+                batch.append(histories[i])
+            print(
+                f"[mt_eval] {self.NAME}: turn {turn_idx + 1} -> {len(active)} conversations",
+                flush=True,
+            )
+            outputs = model.generate_batch(batch, gen_kwargs)
+            for i, gen in zip(active, outputs):
+                # Build the history message BEFORE touching the generation: it reads the
+                # untouched text/raw/metadata to decide trace-vs-answer.
+                histories[i].append(history.from_generation(gen))
+                # What the IFEval checkers verify: the final answer, or — when thinking
+                # never closed — the raw trace as the fallback response (policy rule 3),
+                # which also shows up as `no_close_tag` in the scoring diagnostics.
+                unfinished = missing_close_trace(gen, model.thinking)
+                if unfinished is not None:
+                    gen.text = unfinished
+                else:
+                    _, answer = split_trace(gen, model.thinking.closing_pattern)
+                    gen.text = answer
+                generations[i][turn_idx] = gen
 
         samples, doc_id = [], 0
         for conv, conv_gens in zip(convs, generations):

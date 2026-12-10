@@ -2,10 +2,9 @@
 
 80 questions x 2 user turns. Faithful FastChat flow: generate turn 1 from [user q1]; then
 generate turn 2 from [user q1, assistant answer1, user q2] where answer1 is the model's OWN
-(think-stripped) turn-1 answer — self-conditioned, which is exactly what lm-eval cannot do
-and why this harness exists. The model wrapper re-wraps answer1 with the model's empty
-thinking tags in the turn-2 history (history-assistant wrap) so the history matches the
-model's completed-turn format.
+turn-1 answer — self-conditioned, which is exactly what lm-eval cannot do and why this
+harness exists. answer1 goes into the turn-2 history with its trace in the template's thinking
+field (thinking.ThinkingHistory); the template decides whether the model sees the trace.
 
 Each question emits TWO sample records (turn 1, turn 2) with sequential doc_ids
 (2*i, 2*i+1). The doc carries everything a judge prompt needs to pick the FastChat
@@ -53,20 +52,18 @@ class MTBenchBase(Task):
         ]
         turn1_gens = model.generate_batch(turn1_convs, gen_kwargs)
 
-        # Turn-2 history carries the model's OWN turn-1 output, including its real thinking
-        # trace, in whatever shape this template accepts: a structured think field where the
-        # template renders one (required by ifm/bbq, which rejects any content-only message),
-        # otherwise the wrapper's representation under the empty-tag wrap as before.
-        with ThinkingHistory(model) as history:
-            turn2_convs = [
-                [
-                    {"role": "user", "content": q["turns"][0]},
-                    history.from_generation(g1),
-                    {"role": "user", "content": q["turns"][1]},
-                ]
-                for q, g1 in zip(questions, turn1_gens)
+        # Turn-2 history carries the model's OWN turn-1 output: the answer as content, the
+        # trace in the template's thinking field, if it has one.
+        history = ThinkingHistory(model)
+        turn2_convs = [
+            [
+                {"role": "user", "content": q["turns"][0]},
+                history.from_generation(g1),
+                {"role": "user", "content": q["turns"][1]},
             ]
-            turn2_gens = model.generate_batch(turn2_convs, gen_kwargs)
+            for q, g1 in zip(questions, turn1_gens)
+        ]
+        turn2_gens = model.generate_batch(turn2_convs, gen_kwargs)
 
         samples = []
         for i, (q, g1, g2) in enumerate(zip(questions, turn1_gens, turn2_gens)):

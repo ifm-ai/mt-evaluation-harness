@@ -17,6 +17,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from mt_eval.dummy import DummyLLM
+
 GOLD_TASKS = (
     "multichallenge",
     "mt_bench",
@@ -65,46 +67,29 @@ def raw_completion(record) -> str:
     return metadata.get("reasoning") or record["resps"][0][0]
 
 
-class ReplayLLM:
-    """The surface of vllm.LLM that MultiTurnLM uses, answering from the gold run."""
+class ReplayLLM(DummyLLM):
+    """The dummy engine, answering each prompt with the gold run's completion for it."""
 
-    def __init__(self, tokenizer, gold_records, max_model_len):
-        self.tokenizer = tokenizer
-        self.llm_engine = SimpleNamespace(
-            model_config=SimpleNamespace(max_model_len=max_model_len)
-        )
-        self.completions = {}  # prompt token ids -> [completion, ...] in doc order
+    def __init__(self, model, gold_records):
+        super().__init__(model)
+        self.completions = {}  # prompt token ids -> [(text, finish, stop), ...] in doc order
         self.follow_ups = []  # aragen Round 2 turn-2 answers, in row order
         for record in gold_records:
-            key = tuple(self._encode(record["arguments"]["gen_args_0"]["arg_0"]))
-            self.completions.setdefault(key, []).append(self._completion(record))
+            key = tuple(model.tok_encode(record["arguments"]["gen_args_0"]["arg_0"]))
+            metadata = record["generation_metadata"][0][0]
+            self.completions.setdefault(key, []).append(
+                (raw_completion(record), metadata["finish_reason"], metadata["stop_reason"])
+            )
             if record["doc"].get("Round") == 2:
                 # its prompt is not stored; replay the answer behind an empty trace
                 self.follow_ups.append(
-                    self._make("</think>" + (record["doc"].get("model_answer_2") or ""))
+                    ("</think>" + (record["doc"].get("model_answer_2") or ""), "stop", None)
                 )
         self.misses, self.unverifiable = [], 0
 
-    def _encode(self, text):
-        return self.tokenizer(text, add_special_tokens=False).input_ids
-
-    def _make(self, text, finish_reason="stop", stop_reason=None):
-        return SimpleNamespace(
-            text=text,
-            token_ids=self._encode(text),
-            finish_reason=finish_reason,
-            stop_reason=stop_reason,
-        )
-
-    def _completion(self, record):
-        metadata = record["generation_metadata"][0][0]
-        return self._make(
-            raw_completion(record), metadata["finish_reason"], metadata["stop_reason"]
-        )
-
     def generate(self, inputs, sampling_params):
         outputs = []
-        for request in inputs:
+        for request, params in zip(inputs, sampling_params):
             queue = self.completions.get(tuple(request["prompt_token_ids"]))
             if queue:
                 completion = queue.pop(0)
@@ -112,10 +97,13 @@ class ReplayLLM:
                 completion = self.follow_ups.pop(0)
                 self.unverifiable += 1
             else:
-                prompt = self.tokenizer.decode(request["prompt_token_ids"])
-                self.misses.append(prompt)
-                completion = self._make(PLACEHOLDER)
-            outputs.append(SimpleNamespace(outputs=[completion]))
+                self.misses.append(self.model.tokenizer.decode(request["prompt_token_ids"]))
+                completion = (PLACEHOLDER, "stop", None)
+            # replayed verbatim: the gold run already applied its own token limit
+            text, finish_reason, stop_reason = completion
+            outputs.append(
+                SimpleNamespace(outputs=[self.complete(text, None, finish_reason, stop_reason)])
+            )
         return outputs
 
 

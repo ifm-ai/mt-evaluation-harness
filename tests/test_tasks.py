@@ -5,6 +5,7 @@ model's own turn-1 answer, MultiChallenge generating only the final turn, and th
 laying files out the way EvaluationTracker does.
 """
 
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,17 +29,15 @@ CLI_GEN_KWARGS = {
 class MockModel:
     """Stands in for MultiTurnLM: fixed text per generation, non-thinking metadata.
 
-    A non-thinking model on purpose — ThinkingHistory's template probe finds no thinking
-    field and leaves history on the plain-content path, which is the simplest contract to
-    assert task flow against.
+    A non-thinking model on purpose — its template has no thinking field, so history is plain
+    content, which is the simplest contract to assert task flow against.
     """
 
     chat_template_args = {}
     think_end_token = None
-    history_assistant_wrap = "{content}"
-
-    def history_content(self, generation):
-        return generation.text
+    thinking = SimpleNamespace(
+        field=None, closing_pattern=None, prompt_opens_thinking=lambda prompt: False
+    )
 
     def generate_batch(self, conversations, gen_kwargs):
         generations = []

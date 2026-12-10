@@ -6,14 +6,8 @@ The wrapper owns everything model-aware so tasks stay pure orchestration:
 * model_args parsing (JSON from the pipeline's helpers.get_model_args, or lm-eval csv k=v);
 * chat template application with thinking config (enable_thinking / chat_template_args
   {reasoning_effort}), incl. the fork's TemplateError retry-without-system fallback;
-* the history-assistant thinking-tag wrap: a thinking model emits
-  "<open_think>...</close_think>ANSWER" but chat templates render PRIOR assistant turns as
-  plain content, so multi-turn history is off-distribution unless each prior assistant turn
-  is re-wrapped in the model's (empty) thinking tags. Derived from the thinking config:
-    reasoning_effort=low  -> "<think_faster>\\n</think_faster>\\n{content}"   (jais-3/xllm)
-    reasoning_effort=high -> "<think>\\n</think>\\n{content}"                 (jais-3/xllm)
-    otherwise             -> "{content}"                                      (gemma-4 etc.)
-  Overridable via model_args history_assistant_wrap.
+* how the template formats thinking (thinking.ThinkingFormat): the field that carries a
+  turn's trace in history and the tags that open and close it, read from the template;
 * sampling faithful to the fork's modify_gen_kwargs: until + decoded eos as string stops,
   skip_special_tokens=False, spaces_between_special_tokens=False, do_sample=False -> temp 0;
 * completion metadata identical to the fork's _get_completion_metadata, minus
@@ -29,20 +23,12 @@ The wrapper owns everything model-aware so tasks stay pure orchestration:
 import copy
 import json
 import re
+from types import SimpleNamespace
 
 from lm_eval.models.utils import handle_stop_sequences, postprocess_generated_text
 from lm_eval.utils import simple_parse_args_string
 
-from .thinking import CLOSING_TAGS as THINKING_CLOSING_TAGS
-from .thinking import OPEN_THINKING_PROMPT
-
-# THINKING_CLOSING_TAGS remains this module's compatibility name; the canonical regexes live
-# in thinking.py so scoring and history classification cannot drift apart.
-
-_HISTORY_WRAP_BY_EFFORT = {
-    "low": "<think_faster>\n</think_faster>\n{content}",
-    "high": "<think>\n</think>\n{content}",
-}
+from .thinking import ThinkingFormat
 
 
 def parse_model_args(arg_string: str) -> dict:
@@ -59,22 +45,19 @@ def postprocess_response_text(
     prompt: str,
     stop,
     think_end_token,
-    chat_template_args: dict,
+    thinking: ThinkingFormat,
 ) -> str:
     """Post-process the response stored in samples and consumed by scorers.
 
-    High-effort generations have already been split by completion metadata.  Low-effort
-    SFT/BBQ generations have no configured ``think_end_token``; split them here only when
-    the rendered prompt left a thinking block open.  No close means an unfinished trace,
-    so the raw text remains available to the existing evaluation fallback.
+    With think_end_token set the completion metadata has already split the trace off. Without
+    it (the pipeline sets none for "instruct" runs) a model may still think when the rendered
+    prompt left a thinking block open; split there at the template's own closing tag. No close
+    means an unfinished trace, so the raw text stays available to the evaluation fallback.
     """
-    low_effort_open_trace = (
-        think_end_token is None
-        and (chat_template_args or {}).get("reasoning_effort") == "low"
-        and OPEN_THINKING_PROMPT.search(prompt or "") is not None
+    open_trace = think_end_token is None and thinking.prompt_opens_thinking(prompt)
+    return postprocess_generated_text(
+        generation, stop, thinking.closing_pattern if open_trace else None
     )
-    effective_think_end_token = THINKING_CLOSING_TAGS if low_effort_open_trace else None
-    return postprocess_generated_text(generation, stop, effective_think_end_token)
 
 
 class Generation:
@@ -94,9 +77,12 @@ class Generation:
 class MultiTurnLM:
     """vLLM offline engine + tokenizer, driven by the same model_args the pipeline builds.
 
+    engine="dummy" replaces only the vLLM engine (mt_eval.dummy.DummyLLM, CPU, no weights);
+    everything else runs as in a real run.
+
     Wrapper-consumed keys (same names/defaults as the fork's VLLM class): pretrained,
     max_model_len/max_length, enable_thinking, chat_template_args, think_end_token,
-    log_completion_metadata, max_gen_toks, history_assistant_wrap (ours). Everything else
+    log_completion_metadata, max_gen_toks. Everything else
     (dtype, seed, gpu_memory_utilization, tensor_parallel_size, trust_remote_code,
     attention_backend, max_num_batched_tokens, ...) is forwarded to vllm.LLM, exactly like
     the fork forwards its kwargs.
@@ -105,6 +91,7 @@ class MultiTurnLM:
     def __init__(
         self,
         pretrained: str,
+        engine: str = "vllm",
         system_instruction: str = None,
         max_model_len=None,
         max_length=None,
@@ -113,13 +100,10 @@ class MultiTurnLM:
         think_end_token: str = None,
         log_completion_metadata: bool = True,
         max_gen_toks: int = 256,
-        history_assistant_wrap: str = None,
-        history_include_thinking=None,
         trust_remote_code: bool = False,
         **vllm_kwargs,
     ):
         from transformers import AutoTokenizer
-        from vllm import LLM
 
         assert max_length is None or max_model_len is None, (
             "Either max_length or max_model_len may be provided, but not both"
@@ -137,6 +121,7 @@ class MultiTurnLM:
         self.tokenizer = AutoTokenizer.from_pretrained(
             pretrained, trust_remote_code=trust_remote_code
         )
+        self.thinking = ThinkingFormat(self)
 
         self.model_args = {
             "model": pretrained,
@@ -144,29 +129,23 @@ class MultiTurnLM:
             "max_model_len": int(self._max_length) if self._max_length else None,
             **vllm_kwargs,
         }
-        self.llm = LLM(**self.model_args)
+        if engine == "dummy":
+            from .dummy import DummyLLM
+
+            self.llm = DummyLLM(self, self.model_args["max_model_len"])
+            self._sampling_params = SimpleNamespace
+        else:
+            from vllm import LLM, SamplingParams
+
+            self.llm = LLM(**self.model_args)
+            self._sampling_params = SamplingParams
         if self._max_length is None:
             self._max_length = self.llm.llm_engine.model_config.max_model_len
 
-        effort = self.chat_template_args.get("reasoning_effort")
-        if history_assistant_wrap is not None:
-            # allow literal \n when the wrap comes through a csv model_args string
-            self.history_assistant_wrap = history_assistant_wrap.replace("\\n", "\n")
-        else:
-            self.history_assistant_wrap = _HISTORY_WRAP_BY_EFFORT.get(effort, "{content}")
-        # For thinking CHECKPOINTS (reasoning_effort set), carry the model's REAL prior-turn
-        # thinking trace into multi-turn history (its raw "<think>…</think>ANSWER") instead of
-        # the think-stripped answer wrapped in EMPTY tags. Default on when reasoning_effort is
-        # set (the xllm/jais-3 checkpoints); gemma (no reasoning_effort) keeps plain history.
-        if history_include_thinking is None:
-            history_include_thinking = effort is not None
-        self.history_include_thinking = bool(history_include_thinking)
         print(
             f"[mt_eval] model={pretrained} enable_thinking={self.enable_thinking} "
             f"chat_template_args={self.chat_template_args} "
-            f"think_end_token={'set' if self.think_end_token else None} "
-            f"history_assistant_wrap={self.history_assistant_wrap!r} "
-            f"history_include_thinking={self.history_include_thinking}",
+            f"think_end_token={'set' if self.think_end_token else None} {self.thinking}",
             flush=True,
         )
 
@@ -182,58 +161,27 @@ class MultiTurnLM:
 
     # ------------------------------------------------------------------ rendering
 
-    def _wrap_assistant(self, content: str) -> str:
-        """Apply the empty-tag history wrap to a prior assistant turn — but IDEMPOTENTLY:
-        if the content already carries a real thinking trace (starts with a think-open tag, as
-        history_content returns for thinking checkpoints), leave it untouched so we don't inject
-        empty tags in front of a real "<think>…</think>ANSWER". Plain answers (gemma / the
-        dataset-provided MultiChallenge history) still get the empty-tag wrap as before."""
-        wrap = self.history_assistant_wrap
-        if wrap == "{content}":
-            return content
-        if (content or "").lstrip().startswith(("<think", "<|think", "<channel", "<ifm")):
-            return content
-        return wrap.format(content=content)
-
     def apply_chat_template(self, messages: list, add_generation_prompt: bool = True) -> str:
-        """Render a message list; every PRIOR assistant turn goes through the
-        history-assistant wrap first (see module docstring)."""
+        """Render a message list with the model's own template and thinking config; history
+        messages are passed as built (thinking.ThinkingHistory), never rewritten here."""
         if self.system_instruction:
             messages = [
                 {"role": "system", "content": self.system_instruction},
                 *messages,
             ]
-        wrapped = [
-            {**m, "content": self._wrap_assistant(m["content"])}
-            if m["role"] == "assistant"
-            else m
-            for m in messages
-        ]
         kwargs = dict(
             tokenize=False,
             add_generation_prompt=add_generation_prompt,
-            continue_final_message=not add_generation_prompt,
             enable_thinking=self.enable_thinking,
             **self.chat_template_args,
         )
         try:
-            return self.tokenizer.apply_chat_template(wrapped, **kwargs)
+            return self.tokenizer.apply_chat_template(messages, **kwargs)
         except Exception:
             # fork fallback: some templates reject a system role
             return self.tokenizer.apply_chat_template(
-                [m for m in wrapped if m["role"] != "system"], **kwargs
+                [m for m in messages if m["role"] != "system"], **kwargs
             )
-
-    def history_content(self, gen) -> str:
-        """Assistant-history representation of a completed generation, for self-conditioned
-        multi-turn tasks (MT-Bench). For thinking CHECKPOINTS (history_include_thinking) return
-        the RAW turn output — the model's real "<think>…</think>ANSWER" — so a subsequent turn
-        sees the prior turn's thinking trace (the idempotent wrap leaves it intact). Otherwise
-        return the post-processed answer (gemma / non-thinking), which the empty-tag wrap then
-        renders on-distribution as before."""
-        if self.history_include_thinking:
-            return (getattr(gen, "raw", None) or gen.text or "").strip()
-        return gen.text
 
     def tok_encode(self, prompt: str) -> list:
         # chat-templated strings already carry their special tokens (e.g. gemma's <bos>)
@@ -358,8 +306,6 @@ class MultiTurnLM:
     def generate_batch(self, conversations: list, gen_kwargs: dict) -> list:
         """Generate one completion per message-list, batched through vLLM's continuous
         batching. Returns a Generation per conversation, in order."""
-        from vllm import SamplingParams
-
         prompts = [self.apply_chat_template(conv) for conv in conversations]
         kwargs, until, max_gen_toks = self._modify_gen_kwargs(gen_kwargs)
 
@@ -368,7 +314,7 @@ class MultiTurnLM:
             token_ids, fitted_max = self._fit_window(self.tok_encode(prompt), max_gen_toks)
             inputs.append({"prompt_token_ids": token_ids})
             sampling_params.append(
-                SamplingParams(max_tokens=fitted_max, stop=until, **kwargs)
+                self._sampling_params(max_tokens=fitted_max, stop=until, **kwargs)
             )
 
         outputs = self.llm.generate(inputs, sampling_params)
@@ -378,15 +324,10 @@ class MultiTurnLM:
             completion = output.outputs[0]
             metadata = self._get_completion_metadata(completion)
             text = metadata.pop("answer_before_post_processing")
-            # Secondary stop cut, post-hoc.  Also split valid low-effort BBQ traces, whose
-            # model args intentionally have no think_end_token, while leaving low-effort SFT
-            # direct answers and missing-close fallbacks unchanged.
+            # secondary stop cut; also splits a trace when no think_end_token is set but the
+            # prompt left thinking open
             text = postprocess_response_text(
-                text,
-                prompt,
-                until,
-                self.think_end_token,
-                self.chat_template_args,
+                text, prompt, until, self.think_end_token, self.thinking
             )
             generations.append(
                 Generation(text=text, raw=completion.text, prompt=prompt, metadata=metadata)

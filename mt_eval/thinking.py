@@ -1,93 +1,128 @@
-"""How a completed assistant turn is put back into multi-turn history.
+"""Thinking, as the model's own chat template formats it.
 
-A thinking model is prompted with the opening thinking tag already emitted by the chat
-template, so its raw completion is "TRACE<close>ANSWER" (or just "ANSWER" when the template
-emits an empty tag pair up front). Feeding that back as a later turn's history needs the
-trace and the answer in whatever shape the template expects, and the templates disagree:
+Templates disagree on how a reasoning trace is shown, and only the template knows:
 
-* xllm / jais-3 ("sft", `<think>`, `<|im_start|>`): renders a bare `content` as-is, and also
-  accepts a structured `think` / `think_fast` / `think_faster` message field, which it wraps
-  in the matching tags itself.
-* ifm / bbq (`<ifm|think>`, `<|ifm|im_start|>`): *requires* one of think / think_fast /
-  think_faster / reasoning / reasoning_content to be present as a message KEY, and raises
-  "Assistant message is missing a thinking field" otherwise. Its content-sniffing fallback is
-  unreachable (it sits behind an elif that only fires when a key exists but is not a string),
-  so NOTHING written into `content` can satisfy it -- not the answer, not the answer wrapped
-  in empty tags, not the raw trace with its tags embedded. All three raise.
-* gemma-4 and other non-thinking templates: take no thinking field at all.
+* which message field carries an assistant turn's trace (`reasoning_content` for Qwen,
+  `think` / `think_fast` / `think_faster` for K2 and the ifm/Jais-3 family, none for gemma-4
+  or Olmo), and whether earlier turns show it at all (Qwen and K2 drop it, ifm shows it);
+* which tag the generation prompt opens thinking with (`<think>`, `<ifm|think_faster>`, ...),
+  if it opens one, and which tag closes it.
 
-So the only representation that works everywhere is the structured field, and the only safe
-way to pick it is to ask the template. `resolve_history_key` renders a sentinel and checks
-whether it comes back, which also tells apart "template mentions the field" from "template
-actually renders it on an ordinary assistant turn". None means no thinking field, and the
-caller stays on the model's empty-tag `history_assistant_wrap` exactly as before.
+`ThinkingFormat` reads all of this from the template by rendering probe messages, so no tag or
+field list is hard-coded. History then always sends an earlier assistant turn as
+``{"content": answer, <field>: trace}`` and lets the template decide what the model sees.
 
-The field must match the effort: each of think / think_fast / think_faster renders under its
-own tag and the generation prompt opens the effort's tag, so any other field puts history
-under a tag the model is not currently reasoning in.
+Fallback, used only when the template never renders a trace: the parent's `think_end_token`
+(the regex the pipeline also gives lm-eval) confirms a tag the prompt ends with as a thinking
+opener (Olmo opens `<think>` but has no reasoning field).
 """
 
 import re
 
-# reasoning_effort -> the message field whose tag matches the tag the generation prompt opens
-THINK_KEY_BY_EFFORT = {"high": "think", "medium": "think_fast", "low": "think_faster"}
-
-# Every closing tag we know, as a regex. Superset of configs.THINKING_CLOSING_TAGS, which
-# matches `</ifm|think>` but NOT `</ifm|think_fast>` / `</ifm|think_faster>` -- so on an ifm
-# template at medium/low effort nothing recognises the end of the trace and the whole trace
-# leaks into the answer.
-CLOSING_TAGS = (
-    r"</think>|</think_fast>|</think_faster>|<channel\|>|</ifm\|think(?:_fast|_faster)?>"
-)
-
-_PROBE_SENTINEL = "__mt_eval_thinking_probe__"
-OPEN_THINKING_PROMPT = re.compile(
-    r"<(?:ifm\|)?think(?:_fast|_faster)?>\s*$"
-)
+_TAG = re.compile(r"<[^<>\s]+>")
+_QUESTION = "mt_eval_probe_question"
+_TRACE = "mt_eval_probe_trace"
+_ANSWER = "mt_eval_probe_answer"
 
 
-def resolve_history_key(model):
-    """The thinking field this model's template renders, or None if it takes none.
+def _message_fields(chat_template) -> list:
+    """Message keys the template reads (message.x, message['x'], message.get('x')), in order."""
+    source = chat_template if isinstance(chat_template, str) else str(chat_template)
+    found = re.findall(
+        r"message(?:\.get\(\s*['\"](\w+)['\"]|\[['\"](\w+)['\"]\]|\.(\w+))", source
+    )
+    fields = []
+    for groups in found:
+        name = next(g for g in groups if g)
+        if name not in fields and name not in ("role", "content", "get"):
+            fields.append(name)
+    return fields
 
-    Tries the effort's own field first so a thinking run can never land on a mismatched tag,
-    then the other spellings for templates that name the field differently.
+
+class ThinkingFormat:
+    """How one model's template formats thinking, read from the template once.
+
+    field   — message key that carries a turn's trace, or None if the template shows none;
+    opener  — tag the generation prompt opens thinking with, or None if it opens none;
+    closer  — literal tag that closes that block (or the template's own, if the prompt opens
+              none), or None if unknown;
+    closing_pattern — regex that ends a trace in a completion: the pipeline's think_end_token
+              when set, else the escaped closer.
     """
-    chat_template_args = getattr(model, "chat_template_args", {}) or {}
-    preferred = THINK_KEY_BY_EFFORT.get(chat_template_args.get("reasoning_effort", "high"))
-    candidates = [preferred] if preferred else []
-    candidates += [
-        key
-        for key in ("reasoning_content", "reasoning", "think", "think_fast", "think_faster")
-        if key != preferred
-    ]
 
-    probe = [
-        {"role": "user", "content": "probe"},
-        {"role": "assistant", "content": "answer"},
-        {"role": "user", "content": "follow up"},
-    ]
-    for key in candidates:
-        candidate = [*probe]
-        candidate[1] = {**candidate[1], key: _PROBE_SENTINEL}
+    def __init__(self, model):
+        render = model.apply_chat_template
+        user = [{"role": "user", "content": _QUESTION}]
         try:
-            if _PROBE_SENTINEL in model.apply_chat_template(candidate):
-                return key
+            base = render(user, add_generation_prompt=False)
         except Exception:
-            continue
-    return None
+            base = ""
+        generation_suffix = self._after(render(user, add_generation_prompt=True), base)
+
+        # (field, opener, closer) for every field the template renders as a block before the
+        # answer; fields rendered elsewhere (e.g. Olmo's function_calls) are not reasoning
+        candidates = []
+        for field in _message_fields(model.tokenizer.chat_template):
+            message = {"role": "assistant", "content": _ANSWER, field: _TRACE}
+            try:
+                turn = self._after(render(user + [message], add_generation_prompt=False), base)
+            except Exception:
+                continue
+            trace_at, answer_at = turn.find(_TRACE), turn.find(_ANSWER)
+            if not 0 <= trace_at < answer_at:
+                continue
+            openers = _TAG.findall(turn[:trace_at])
+            closers = _TAG.findall(turn[trace_at + len(_TRACE):answer_at])
+            if openers and closers:
+                candidates.append((field, openers[-1], closers[0]))
+
+        prompt_end = generation_suffix.rstrip()
+        opened = next((c for c in candidates if prompt_end.endswith(c[1])), None)
+        chosen = opened or (candidates[0] if candidates else None)
+        self.field = chosen[0] if chosen else None
+        if opened:
+            self.opener, self.closer = opened[1], opened[2]
+        else:
+            self.opener, self.closer = None, chosen[2] if chosen else None
+            # fallback: the prompt ends with a tag the template has no reasoning field for;
+            # it opens thinking if the pipeline's think_end_token matches its closing form
+            tags = _TAG.findall(prompt_end)
+            if tags and prompt_end.endswith(tags[-1]) and model.think_end_token:
+                closer = "</" + tags[-1][1:]
+                if re.fullmatch(model.think_end_token, closer):
+                    self.opener, self.closer = tags[-1], closer
+        self.closing_pattern = model.think_end_token or (
+            re.escape(self.closer) if self.closer else None
+        )
+        if self.opener and self.closer and not re.fullmatch(self.closing_pattern, self.closer):
+            print(
+                f"[mt_eval] WARNING: think_end_token {self.closing_pattern!r} does not match "
+                f"this template's closing tag {self.closer!r}; traces will not be split",
+                flush=True,
+            )
+
+    @staticmethod
+    def _after(text: str, prefix: str) -> str:
+        return text[len(prefix):] if prefix and text.startswith(prefix) else text
+
+    def prompt_opens_thinking(self, prompt: str) -> bool:
+        """Whether this rendered prompt leaves a thinking block open for the model."""
+        return bool(self.opener) and (prompt or "").rstrip().endswith(self.opener)
+
+    def __repr__(self):
+        return (
+            f"ThinkingFormat(field={self.field!r}, opener={self.opener!r}, "
+            f"closer={self.closer!r})"
+        )
 
 
-def split_trace(generation, think_end_token=None):
+def split_trace(generation, closing_pattern=None):
     """(trace, answer) for a completed generation.
 
-    Prefers the wrapper's own metadata split. Falls back to splitting the raw text on the
-    closing tag, which is what saves the runs where the pipeline never set think_end_token:
-    it only sets it for ckpt_type "think", while the bbq/sft override also makes "instruct"
-    runs think (at reasoning_effort=low), leaving those generations unsplit.
-
-    A closing tag is what separates a real trace from a direct answer: no tag means the
-    template already emitted an empty tag pair and the model replied straight out, so the
-    whole completion is the answer and there is no trace to carry.
+    Prefers the wrapper's own metadata split, then the raw text split at the last closing tag.
+    No closing tag means a direct answer: the whole completion is the answer and there is no
+    trace to carry (the post-processed text, else metadata.reasoning, where the parser parks a
+    completion it could not split).
     """
     metadata = getattr(generation, "metadata", None) or {}
     trace = (metadata.get("reasoning") or "").strip()
@@ -95,103 +130,73 @@ def split_trace(generation, think_end_token=None):
         return trace, generation.text
 
     raw = (getattr(generation, "raw", None) or "").strip()
-    matches = list(re.finditer(think_end_token or CLOSING_TAGS, raw))
-    if matches:
-        last = matches[-1]
-        return raw[: last.start()].strip(), raw[last.end():].lstrip()
+    if closing_pattern:
+        matches = list(re.finditer(closing_pattern, raw))
+        if matches:
+            last = matches[-1]
+            return raw[: last.start()].strip(), raw[last.end():].lstrip()
 
-    # No closing tag anywhere: a direct answer. Prefer the post-processed text, but fall back
-    # to metadata.reasoning, which is where the parser parks a completion it could not split.
     return "", (generation.text.strip() or trace or raw)
 
 
-def missing_close_trace(generation, think_end_token=None):
-    """Return an unfinished reasoning trace, or None for a direct answer.
+def missing_close_trace(generation, thinking: ThinkingFormat):
+    """The unfinished reasoning trace of a generation, or None for a completed one.
 
-    A no-close completion is ambiguous: low-effort SFT closes an empty thinking block in
-    the prompt and generates a direct answer, while BBQ leaves thinking open and generates
-    a trace.  Completion metadata identifies the usual high-effort missing-close case; the
-    rendered prompt identifies low-effort BBQ runs whose metadata has no reasoning fields.
+    A completion without a closing tag is unfinished when the parser saw a thinking run with
+    no close (metadata), or when the rendered prompt left a thinking block open; otherwise it
+    is a direct answer (thinking off, or closed by the template in the prompt).
     """
     metadata = getattr(generation, "metadata", None) or {}
     raw = (getattr(generation, "raw", None) or "").strip()
     if not raw:
         return None
-
-    # A recognized close means this is a completed response, not an unfinished trace.
-    pattern = think_end_token or CLOSING_TAGS
-    if re.search(pattern, raw):
+    if thinking.closing_pattern and re.search(thinking.closing_pattern, raw):
         return None
 
     text = (getattr(generation, "text", None) or "").strip()
-    parser_detected_missing_close = (
-        metadata.get("has_think_end_token") is False
-        or (not text and bool(metadata.get("reasoning")))
+    parser_detected_missing_close = metadata.get("has_think_end_token") is False or (
+        not text and bool(metadata.get("reasoning"))
     )
-    prompt_left_thinking_open = (
-        OPEN_THINKING_PROMPT.search(
-            getattr(generation, "prompt", "") or ""
-        )
-        is not None
-    )
-    if parser_detected_missing_close or prompt_left_thinking_open:
+    if parser_detected_missing_close or thinking.prompt_opens_thinking(
+        getattr(generation, "prompt", "")
+    ):
         return (metadata.get("reasoning") or raw).strip()
-
-    # Low-effort SFT direct answer (or an ordinary non-thinking response).
     return None
 
 
 class ThinkingHistory:
-    """Builds assistant history messages in the shape this model's template wants.
+    """Assistant history messages, in the shape the model's template expects.
 
-    Used as a context manager because the structured field and the empty-tag
-    `history_assistant_wrap` are alternatives, never both: where the template renders the
-    field it emits the tags itself and must not also receive a hand-built empty pair. The
-    wrap is restored on exit so a model instance shared across tasks is unaffected.
+    Every assistant turn is sent as {"content": answer, <field>: trace}; the template decides
+    whether the trace is shown (ifm) or dropped (Qwen, K2), and draws its own tags. Templates
+    without a thinking field get the answer only.
     """
 
     def __init__(self, model):
-        self.model = model
-        self.key = resolve_history_key(model)
-        self._previous_wrap = None
+        self.thinking = model.thinking
 
-    def __enter__(self):
-        if self.key:
-            self._previous_wrap = self.model.history_assistant_wrap
-            self.model.history_assistant_wrap = "{content}"
-        return self
-
-    def __exit__(self, *exc_info):
-        if self.key:
-            self.model.history_assistant_wrap = self._previous_wrap
-        return False
+    def _message(self, content: str, trace: str) -> dict:
+        message = {"role": "assistant", "content": content}
+        if self.thinking.field:
+            message[self.thinking.field] = trace
+        return message
 
     def from_generation(self, generation) -> dict:
-        """History message for a turn the model just produced, carrying its real trace."""
-        unfinished = missing_close_trace(
-            generation, getattr(self.model, "think_end_token", None)
-        )
-        if self.key and unfinished is not None:
-            # The raw trace remains generation.text/the scoring fallback, but it is not a
-            # visible assistant answer in subsequent model history.
-            return {"role": "assistant", "content": "", self.key: unfinished}
+        """History message for a turn the model just produced.
 
-        trace, answer = split_trace(generation, getattr(self.model, "think_end_token", None))
-        if not self.key:
-            # No thinking field: keep the wrapper's own representation (raw trace for thinking
-            # checkpoints, post-processed answer otherwise) and let the empty-tag wrap render.
-            return {"role": "assistant", "content": self.model.history_content(generation)}
-        return {"role": "assistant", "content": answer, self.key: trace}
+        A trace that never closed has no answer: the turn is shown with empty content and
+        the trace in the thinking field.
+        """
+        unfinished = missing_close_trace(generation, self.thinking)
+        if unfinished is not None:
+            return self._message("", unfinished)
+        trace, answer = split_trace(generation, self.thinking.closing_pattern)
+        return self._message(answer, trace)
 
     def from_content(self, content: str) -> dict:
-        """History message for a turn we did not generate (a dataset-scripted assistant turn).
-
-        There is no trace to carry, so the field is empty and the template renders the empty
-        tag pair -- the same on-distribution shape the empty-tag wrap produces elsewhere.
-        """
-        if not self.key:
-            return {"role": "assistant", "content": content}
-        return {"role": "assistant", "content": content, self.key: ""}
+        """History message for a turn we did not generate (a dataset-scripted turn): no trace,
+        so the field is empty and the template renders it as it renders any empty trace."""
+        return self._message(content, "")
 
     def message(self, message: dict) -> dict:
         """Pass a whole scripted message through, adding the field to assistant turns."""

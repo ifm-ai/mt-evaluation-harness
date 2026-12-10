@@ -44,5 +44,6 @@ testpaths = ["tests"]
 markers = [
     "needs_benchmarks: requires the benchmark data under LOCAL_BENCHMARK_PATH",
     "needs_pipeline: requires the parent jais-3-evals repo on sys.path",
-    "needs_checkpoints: requires a real tokenizer from /jais3/checkpoints",
+    "needs_gold: requires the gold samples under MT_EVAL_GOLD_DIR",
+    "needs_judge: requires an importable judge_registry (torch, vllm)",
 ]

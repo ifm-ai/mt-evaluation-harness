@@ -30,7 +30,13 @@ def parse_args():
     parser = argparse.ArgumentParser(
         prog="mt_eval", description="Multi-turn, LLM-judged benchmark generation harness"
     )
-    parser.add_argument("--model", default="vllm", choices=["vllm"])
+    parser.add_argument(
+        "--model",
+        default="vllm",
+        choices=["vllm", "dummy"],
+        help="vllm, or dummy: a CPU stand-in for the vLLM engine (no GPU, no weights) that runs "
+        "the real tokenizer, chat template and task code",
+    )
     parser.add_argument(
         "--model_args",
         required=True,
@@ -90,7 +96,9 @@ def main():
         model_args["trust_remote_code"] = True
     model_args.setdefault("seed", args.seed)
 
-    model = MultiTurnLM(system_instruction=args.system_instruction, **model_args)
+    model = MultiTurnLM(
+        engine=args.model, system_instruction=args.system_instruction, **model_args
+    )
 
     samples_by_task, task_results, task_configs = {}, {}, {}
     task_versions, higher_is_better, n_samples = {}, {}, {}

@@ -20,37 +20,37 @@ class AraGenBase(Task):
         print(f"[mt_eval] {self.NAME}: {len(rows)} questions (rounds "
               f"{sorted({r.get('Round', 0) for r in rows})})", flush=True)
 
-        # Assistant turns go through ThinkingHistory: ifm/bbq templates reject a content-only
-        # assistant message, and Round 2 must carry the model's real trace into its second turn.
-        with ThinkingHistory(model) as history:
-            primary_convs, meta = [], []
-            for i, r in enumerate(rows):
-                rnd = r.get("Round", 0)
-                q1 = r.get("Question 1") or ""
-                if rnd == 1:
-                    conv = [
-                        {"role": "user", "content": q1},
-                        history.from_content(r.get("Answer 1") or ""),   # gold A1 as context
-                        {"role": "user", "content": r.get("Question 2") or ""},
-                    ]
-                else:  # Round 0 and Round 2 both start by answering Q1
-                    conv = [{"role": "user", "content": q1}]
-                primary_convs.append(conv)
-                meta.append((i, r, rnd))
-
-            primary_gens = model.generate_batch(primary_convs, gen_kwargs)
-
-            r2_idx = [i for i, (_, _, rnd) in enumerate(meta) if rnd == 2]
-            r2_convs = [
-                [
-                    {"role": "user", "content": rows[meta[i][0]].get("Question 1") or ""},
-                    history.from_generation(primary_gens[i]),
-                    {"role": "user", "content": rows[meta[i][0]].get("Question 2") or ""},
+        # Assistant turns go through ThinkingHistory: Round 1's gold answer as a scripted turn,
+        # Round 2's own answer with its trace in the template's thinking field.
+        history = ThinkingHistory(model)
+        primary_convs, meta = [], []
+        for i, r in enumerate(rows):
+            rnd = r.get("Round", 0)
+            q1 = r.get("Question 1") or ""
+            if rnd == 1:
+                conv = [
+                    {"role": "user", "content": q1},
+                    history.from_content(r.get("Answer 1") or ""),   # gold A1 as context
+                    {"role": "user", "content": r.get("Question 2") or ""},
                 ]
-                for i in r2_idx
+            else:  # Round 0 and Round 2 both start by answering Q1
+                conv = [{"role": "user", "content": q1}]
+            primary_convs.append(conv)
+            meta.append((i, r, rnd))
+
+        primary_gens = model.generate_batch(primary_convs, gen_kwargs)
+
+        r2_idx = [i for i, (_, _, rnd) in enumerate(meta) if rnd == 2]
+        r2_convs = [
+            [
+                {"role": "user", "content": rows[meta[i][0]].get("Question 1") or ""},
+                history.from_generation(primary_gens[i]),
+                {"role": "user", "content": rows[meta[i][0]].get("Question 2") or ""},
             ]
-            r2_gens = model.generate_batch(r2_convs, gen_kwargs) if r2_convs else []
-            r2_gen_by_i = dict(zip(r2_idx, r2_gens))
+            for i in r2_idx
+        ]
+        r2_gens = model.generate_batch(r2_convs, gen_kwargs) if r2_convs else []
+        r2_gen_by_i = dict(zip(r2_idx, r2_gens))
 
         samples = []
         for doc_id, (i, r, rnd) in enumerate(meta):
