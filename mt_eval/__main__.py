@@ -16,11 +16,13 @@ chat-templated.
 """
 
 import argparse
-import json
 import time
 
-from .io import OutputWriter, build_results_dict, compute_task_hash
-from .model import MultiTurnLM, parse_model_args, simple_parse_args_string
+from lm_eval.loggers import EvaluationTracker
+from lm_eval.utils import simple_parse_args_string
+
+from .io import build_results_dict
+from .model import MultiTurnLM, parse_model_args
 from .tasks import TASK_REGISTRY, get_task
 
 
@@ -65,7 +67,8 @@ def parse_args():
 def main():
     args = parse_args()
     start_unix = time.time()
-    start = time.perf_counter()
+    # starts the evaluation timer, like lm-eval's CLI
+    tracker = EvaluationTracker(output_path=args.output_path)
 
     model_args = parse_model_args(args.model_args)
     gen_kwargs = simple_parse_args_string(args.gen_kwargs) if args.gen_kwargs else {}
@@ -90,7 +93,7 @@ def main():
     model = MultiTurnLM(system_instruction=args.system_instruction, **model_args)
 
     samples_by_task, task_results, task_configs = {}, {}, {}
-    task_versions, higher_is_better, n_samples, task_hashes = {}, {}, {}, {}
+    task_versions, higher_is_better, n_samples = {}, {}, {}
     for name in task_names:
         task = get_task(name, benchmark_path=args.benchmark_path, limit=args.limit)
         samples = task.run(model, gen_kwargs)
@@ -102,7 +105,6 @@ def main():
         task_versions[name] = task.VERSION
         higher_is_better[name] = task.higher_is_better()
         n_samples[name] = {"original": len(samples), "effective": len(samples)}
-        task_hashes[name] = compute_task_hash(samples)
         print(f"[mt_eval] {name}: {len(samples)} sample records", flush=True)
 
     config_block = {
@@ -121,27 +123,28 @@ def main():
         "fewshot_seed": args.seed,
     }
     results = build_results_dict(
+        model,
         task_results=task_results,
-        system_instruction=args.system_instruction,
         task_configs=task_configs,
         task_versions=task_versions,
         higher_is_better=higher_is_better,
         n_samples=n_samples,
         config_block=config_block,
-        model_info=model.model_info(),
-        task_hashes=task_hashes,
         start_unix=start_unix,
-        total_seconds=time.perf_counter() - start,
     )
 
-    writer = OutputWriter(args.output_path, model_args["pretrained"])
-    results_file = writer.write(results, samples_by_task)
-    print(f"[mt_eval] wrote {results_file}", flush=True)
+    chat_template = model.tokenizer.chat_template
+    tracker.general_config_tracker.log_experiment_args(
+        model_source=args.model,
+        model_args=model_args,
+        system_instruction=args.system_instruction,
+        chat_template=chat_template if isinstance(chat_template, str) else None,
+        fewshot_as_multiturn=False,
+    )
+    tracker.save_results_aggregated(results=results, samples=samples_by_task)
     for name in task_names:
-        print(
-            f"[mt_eval] wrote {writer.dir / f'samples_{name}_{writer.date_id}.jsonl'}",
-            flush=True,
-        )
+        tracker.save_results_samples(task_name=name, samples=samples_by_task[name])
+    print(f"[mt_eval] wrote results and samples to {args.output_path}", flush=True)
 
 
 if __name__ == "__main__":

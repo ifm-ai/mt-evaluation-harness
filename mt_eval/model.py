@@ -30,6 +30,9 @@ import copy
 import json
 import re
 
+from lm_eval.models.utils import handle_stop_sequences, postprocess_generated_text
+from lm_eval.utils import simple_parse_args_string
+
 from .thinking import CLOSING_TAGS as THINKING_CLOSING_TAGS
 from .thinking import OPEN_THINKING_PROMPT
 
@@ -42,34 +45,6 @@ _HISTORY_WRAP_BY_EFFORT = {
 }
 
 
-def _coerce(value: str):
-    lowered = value.lower()
-    if lowered == "true":
-        return True
-    if lowered == "false":
-        return False
-    if lowered in ("none", "null"):
-        return None
-    for cast in (int, float):
-        try:
-            return cast(value)
-        except ValueError:
-            continue
-    return value
-
-
-def simple_parse_args_string(arg_string: str) -> dict:
-    """lm-eval style 'k=v,k2=v2' parsing (values coerced like utils.simple_parse_args_string)."""
-    parsed = {}
-    for part in arg_string.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        key, _, value = part.partition("=")
-        parsed[key.strip()] = _coerce(value.strip())
-    return parsed
-
-
 def parse_model_args(arg_string: str) -> dict:
     """The pipeline passes model_args as a JSON object (helpers.get_model_args); plain
     lm-eval invocations pass csv k=v. Accept both."""
@@ -77,33 +52,6 @@ def parse_model_args(arg_string: str) -> dict:
     if arg_string.startswith("{"):
         return json.loads(arg_string)
     return simple_parse_args_string(arg_string)
-
-
-def handle_stop_sequences(until, eos):
-    # mirrors lm_eval.models.utils.handle_stop_sequences
-    if isinstance(until, str):
-        until = [until]
-    elif until is None:
-        until = []
-    elif not isinstance(until, list):
-        raise ValueError(f"Expected `until` to be Union[str, list] but got {until!r}")
-    if eos is not None and eos not in until:
-        until.append(eos)
-    return until
-
-
-def postprocess_generated_text(generation: str, stop, think_end_token=None) -> str:
-    # mirrors lm_eval.models.utils.postprocess_generated_text
-    if stop:
-        stop = [stop] if isinstance(stop, str) else stop
-        for term in stop:
-            if len(term) > 0:
-                generation = generation.split(term)[0]
-    if think_end_token:
-        matches = list(re.finditer(think_end_token, generation))
-        if matches:
-            generation = generation[matches[-1].end():].lstrip()
-    return generation
 
 
 def postprocess_response_text(
@@ -231,26 +179,6 @@ class MultiTurnLM:
     @property
     def eot_token_id(self):
         return self.tokenizer.eos_token_id
-
-    def model_info(self) -> dict:
-        """Fields the aggregated results_*.json logs about the model/tokenizer."""
-
-        def tok_pair(token):
-            if token is None:
-                return None
-            return [token, str(self.tokenizer.convert_tokens_to_ids(token))]
-
-        return {
-            "model_name": self.pretrained,
-            "tokenizer_pad_token": tok_pair(self.tokenizer.pad_token),
-            "tokenizer_eos_token": tok_pair(self.tokenizer.eos_token),
-            "tokenizer_bos_token": tok_pair(self.tokenizer.bos_token),
-            "eot_token_id": self.eot_token_id,
-            "max_length": self.max_length,
-            "chat_template": self.tokenizer.chat_template
-            if isinstance(self.tokenizer.chat_template, str)
-            else None,
-        }
 
     # ------------------------------------------------------------------ rendering
 

@@ -17,9 +17,9 @@ requires-python = ">=3.10"
 
 # No hard runtime dependencies on purpose. mt_eval imports transformers/vllm/torch/numpy
 # lazily, inside the functions that need them, and it is installed into venvs that already
-# carry a specific (sometimes patched) vLLM build — see helpers.get_ckpt_venv. Declaring
-# those here would let pip resolve and replace them. Install with `--no-deps`; use the
-# extras below only when building a fresh env from scratch.
+# carry a specific (sometimes patched) vLLM build and the lm-evaluation-harness fork
+# (lm_eval, which mt_eval imports). Declaring those here would let pip resolve and replace
+# them. Install with `--no-deps`; use the extras below only when building a fresh env.
 dependencies = []
 
 [tool.setuptools.packages.find]

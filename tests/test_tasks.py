@@ -5,13 +5,13 @@ model's own turn-1 answer, MultiChallenge generating only the final turn, and th
 laying files out the way EvaluationTracker does.
 """
 
-import json
 
 import pytest
 
-from mt_eval.io import OutputWriter
 from mt_eval.model import Generation
 from mt_eval.tasks import get_task
+
+from .conftest import save_with_tracker
 
 pytestmark = pytest.mark.needs_benchmarks
 
@@ -89,7 +89,7 @@ def test_mtbench_doc_ids_are_sequential(mock_run):
 def test_mtbench_turn_two_is_self_conditioned(mock_run):
     """Turn 2's prompt must contain the model's own turn-1 answer, and prev_answer must be it."""
     first, second = mock_run["mt_bench"][0], mock_run["mt_bench"][1]
-    assert "mock answer" in second["arguments"]["gen_args_0"]["arg_0"]
+    assert "mock answer" in second["arguments"][0][0]
     assert second["doc"]["prev_answer"] == first["resps"][0][0]
 
 
@@ -105,7 +105,7 @@ def test_mtbench_reference_answers_are_carried_for_reference_categories(mock_run
 def test_gen_kwargs_merge_order_matches_lm_eval(mock_run):
     """arg_1 = task defaults updated by the CLI kwargs — same keys in the same order as a
     real fork record, since the merge order is part of the sample schema."""
-    arg_1 = mock_run["mt_bench"][0]["arguments"]["gen_args_0"]["arg_1"]
+    arg_1 = mock_run["mt_bench"][0]["arguments"][0][1]
     assert list(arg_1.keys()) == [
         "until",
         "do_sample",
@@ -116,21 +116,16 @@ def test_gen_kwargs_merge_order_matches_lm_eval(mock_run):
     ]
 
 
-def test_writer_resolves_output_path_like_the_tracker(mock_run, tmp_path):
+def test_written_files_follow_the_tracker_layout(mock_run, tmp_path):
     """`--output_path <dir>/results.json` becomes <dir>/results_<date_id>.json plus one
-    samples file per task, exactly as EvaluationTracker lays it out."""
-    writer = OutputWriter(str(tmp_path / "results.json"), "mock/model")
-    results = {"results": {task: {"alias": task} for task in mock_run}}
-    results_file = writer.write(results, mock_run)
+    samples file per task, with arguments sanitized into gen_args_0/arg_0/arg_1."""
+    written = save_with_tracker(mock_run, tmp_path)
 
-    assert results_file.parent == tmp_path
-    assert results_file.name.startswith("results_")
-
-    samples_files = sorted(tmp_path.glob("samples_*.jsonl"))
-    assert len(samples_files) == len(mock_run)
-
-    loaded = json.loads(results_file.read_text(encoding="utf-8"))
-    assert set(loaded["results"]) == set(mock_run)
+    assert len(list(tmp_path.glob("results_*.json"))) == 1
+    assert len(list(tmp_path.glob("samples_*.jsonl"))) == len(mock_run)
+    record = written["mt_bench"][1]
+    assert record["arguments"]["gen_args_0"]["arg_0"] == mock_run["mt_bench"][1]["arguments"][0][0]
+    assert list(record["arguments"]["gen_args_0"]) == ["arg_0", "arg_1"]
 
 
 @pytest.mark.needs_pipeline

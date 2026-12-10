@@ -12,7 +12,9 @@ Two configurations:
 """
 
 import sys
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -20,7 +22,7 @@ import pytest
 from mt_eval.model import MultiTurnLM
 from mt_eval.tasks import get_task
 
-from .conftest import BENCHMARK_PATH, GOLD_DIR
+from .conftest import BENCHMARK_PATH, GOLD_DIR, save_with_tracker
 from .gold import GOLD_TASKS, ReplayLLM, asserted, compare_records, first_difference, load_gold
 
 pytestmark = [pytest.mark.needs_gold, pytest.mark.needs_benchmarks]
@@ -52,7 +54,7 @@ def gold():
 
 
 def run(task, effort, gold):
-    """(our records, replay engine) for one task/configuration, computed once."""
+    """(our records as written to disk, replay engine) for one task/configuration, once."""
     if (task, effort) not in _RUNS:
         from transformers import AutoTokenizer
 
@@ -67,7 +69,9 @@ def run(task, effort, gold):
             samples = get_task(task, benchmark_path=BENCHMARK_PATH).run(
                 model, dict(config["gen_kwargs"])
             )
-        _RUNS[(task, effort)] = (samples, engine)
+        with tempfile.TemporaryDirectory() as out_dir:
+            written = save_with_tracker({task: samples}, Path(out_dir))[task]
+        _RUNS[(task, effort)] = (written, engine)
     return _RUNS[(task, effort)]
 
 

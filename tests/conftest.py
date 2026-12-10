@@ -58,6 +58,34 @@ TEMPLATE_MODELS = [
 ]
 
 
+def save_with_tracker(samples_by_task: dict, out_dir: Path, results: dict = None) -> dict:
+    """Write records through lm-eval's EvaluationTracker, as mt_eval's CLI does, and read
+    the samples files back: {task: [record, ...]} exactly as they land on disk."""
+    import copy
+
+    from lm_eval.loggers import EvaluationTracker
+
+    samples_by_task = copy.deepcopy(samples_by_task)  # the tracker sanitizes in place
+    tracker = EvaluationTracker(output_path=str(out_dir / "results.json"))
+    tracker.general_config_tracker.log_experiment_args(
+        model_source="test", model_args={"pretrained": "test/model"},
+        system_instruction=None, chat_template=None, fewshot_as_multiturn=False,
+    )
+    tracker.save_results_aggregated(
+        results=results or {"results": {t: {} for t in samples_by_task}},
+        samples=samples_by_task,
+    )
+    loaded = {}
+    for task, samples in samples_by_task.items():
+        tracker.save_results_samples(task_name=task, samples=samples)
+        path = out_dir / f"samples_{task}_{tracker.date_id}.jsonl"
+        # iterate the file, not str.splitlines(): texts may hold U+2028 and similar, which
+        # splitlines() treats as line breaks but the writer does not escape
+        with open(path, encoding="utf-8") as fin:
+            loaded[task] = [json.loads(line) for line in fin if line.strip()]
+    return loaded
+
+
 def _judge_importable() -> bool:
     if str(PIPELINE) not in sys.path:
         sys.path.insert(0, str(PIPELINE))

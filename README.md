@@ -19,6 +19,9 @@ Without it, jobs fail with `mt-eval: command not found`.
 
 `--no-deps` matters: these venvs carry patched vLLM builds that dependency resolution can replace.
 `pyproject.toml` declares no hard runtime dependencies and imports `transformers`/`vllm` lazily.
+mt_eval does require the lm-evaluation-harness fork (`lm_eval`), already installed in every eval
+venv: it reuses the fork's argument parsing, stop handling and post-processing, and writes its
+files with the fork's `EvaluationTracker`.
 
 The editable finder pins one absolute path regardless of where you launch from, so install from
 the shared checkout. To run another copy:
@@ -78,7 +81,7 @@ mt_eval/
   model.py       MultiTurnLM: vLLM + tokenizer, chat template, thinking config, history wrap,
                  stop handling, completion metadata
   thinking.py    trace/answer split + thinking-field history shapes
-  io.py          samples_*.jsonl / results_*.json schema + writers
+  io.py          sample records + results dict, written by lm_eval's EvaluationTracker
   tasks/         registry + base Task; one directory per benchmark, importing it registers it
 pyproject.toml   packaging + the mt-eval console script
 tests/           pytest suite; tests/testdata holds the fixtures
