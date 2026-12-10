@@ -83,6 +83,9 @@ mt-eval --model dummy --apply_chat_template --log_samples \
   --tasks mt_bench,multichallenge --output_path /tmp/dummy/results.json
 ```
 
+Without `--model_args` (the command eval.py's `--dummy` builds) the dummy uses lm-eval's own
+dummy tokenizer (`lm_eval.models.dummy.DummyLM.tokenizer_name`).
+
 ### Context budget
 
 A turn's answer becomes the next turn's prompt, so `helpers.resolve_multiturn_budget` sizes the
@@ -186,13 +189,13 @@ headline in the 4th decimal. Rankings are unaffected. Same for `ifeval` / `ifeva
 ## Tests
 
 `pytest`, laid out like `lm-evaluation-harness/tests/`, CPU only. Marked tiers skip themselves
-when what they need is absent; tiers overlap (300 tests in total).
+when what they need is absent; tiers overlap (305 tests in total).
 
 | selector | n | needs |
 |---|---|---|
 | *(no marker)* | 60 | nothing |
-| `-m needs_benchmarks` | 49 | benchmark files under `LOCAL_BENCHMARK_PATH` |
-| `-m needs_pipeline` | 192 | the parent repo importable (`configs`) |
+| `-m needs_benchmarks` | 54 | benchmark files under `LOCAL_BENCHMARK_PATH` |
+| `-m needs_pipeline` | 197 | the parent repo importable (`configs`) |
 | `-m needs_gold` | 37 | the gold samples under `MT_EVAL_GOLD_DIR` |
 | `-m needs_judge` | 3 | an importable `judge_registry` (torch, vllm) |
 
@@ -208,6 +211,7 @@ docs 560 and 1025); `resps` and prompts are exact.
 | `test_gold.py` | every task reproduces the gold prompts and records |
 | `test_thinking.py` | `ThinkingFormat` per template family, the history rules |
 | `test_generation.py` | the fork's borrowed members; window, truncation, `min_gen_toks`, `-1`, stops |
+| `test_pipeline.py` | every command eval.py builds for mt-eval tasks (and its `--dummy` one), run on the dummy |
 | `test_dummy.py` | full CLI runs on the dummy engine: counts, record layout, history, cut turns |
 | `test_tasks.py` | task flows over real benchmark data |
 | `test_output_faithfulness.py` | record schema against a vendored fork sample |

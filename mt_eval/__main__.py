@@ -9,17 +9,20 @@ so the pipeline can route a multi-turn task here by swapping the executable only
         --output_path <ckpt_results_dir>/results.json \
         --apply_chat_template --log_samples --seed 42 [--limit N]
 
-Unused-but-accepted lm-eval flags (--batch_size, --device, --verbosity,
---confirm_run_unsafe_code, ...) are recorded in the results config block and otherwise
-ignored: vLLM continuous batching handles scheduling, and multi-turn tasks are always
-chat-templated.
+The pipeline's dummy smoke test (eval.py --dummy) runs the same command with `--model dummy`
+and no --model_args / --gen_kwargs; the dummy then uses lm-eval's own dummy tokenizer.
+
+Unused-but-accepted lm-eval flags (--batch_size, --device, --confirm_run_unsafe_code,
+--use_cache, ...) are recorded in the results config block and otherwise ignored: vLLM
+continuous batching handles scheduling, and multi-turn tasks are always chat-templated.
+--verbosity sets lm-eval's log level, which also shows the fork's per-task window summaries.
 """
 
 import argparse
 import time
 
 from lm_eval.loggers import EvaluationTracker
-from lm_eval.utils import simple_parse_args_string
+from lm_eval.utils import setup_logging, simple_parse_args_string
 
 from .evaluator import evaluate
 from .models import MultiTurnLM, parse_model_args
@@ -39,8 +42,9 @@ def parse_args():
     )
     parser.add_argument(
         "--model_args",
-        required=True,
-        help="JSON object (as built by the pipeline's helpers.get_model_args) or lm-eval csv k=v",
+        default=None,
+        help="JSON object (as built by the pipeline's helpers.get_model_args) or lm-eval csv k=v; "
+        "required unless --model dummy (default: lm-eval's dummy tokenizer)",
     )
     parser.add_argument(
         "--gen_kwargs", default="", help="lm-eval csv k=v, e.g. 'temperature=1.0,do_sample=True'"
@@ -67,7 +71,18 @@ def parse_args():
     parser.add_argument("--batch_size", default="auto")
     parser.add_argument("--device", default=None)
     parser.add_argument("--verbosity", default="INFO")
-    return parser.parse_args()
+    parser.add_argument("--use_cache", default=None, help="accepted; no response cache")
+    args = parser.parse_args()
+    if args.model_args is None and args.model != "dummy":
+        parser.error("--model_args is required unless --model dummy")
+    return args
+
+
+def default_dummy_model_args() -> dict:
+    """lm-eval's dummy model has no model args; its tokenizer renders our prompts."""
+    from lm_eval.models.dummy import DummyLM
+
+    return {"pretrained": DummyLM.tokenizer_name}
 
 
 def main():
@@ -76,7 +91,10 @@ def main():
     # starts the evaluation timer, like lm-eval's CLI
     tracker = EvaluationTracker(output_path=args.output_path)
 
-    model_args = parse_model_args(args.model_args)
+    setup_logging(args.verbosity.upper())
+    model_args = (
+        parse_model_args(args.model_args) if args.model_args else default_dummy_model_args()
+    )
     gen_kwargs = simple_parse_args_string(args.gen_kwargs) if args.gen_kwargs else {}
     task_names = [t.strip() for t in args.tasks.split(",") if t.strip()]
     for name in task_names:
@@ -84,6 +102,8 @@ def main():
             raise SystemExit(
                 f"Unknown task {name!r}. Available: {sorted(TASK_REGISTRY)}"
             )
+    if args.use_cache:
+        print(f"[mt_eval] NOTE: --use_cache {args.use_cache} is ignored (no response cache)", flush=True)
     if not args.apply_chat_template:
         print(
             "[mt_eval] NOTE: multi-turn tasks are always chat-templated "
@@ -106,7 +126,7 @@ def main():
         "batch_size": str(args.batch_size),
         "batch_sizes": [],
         "device": args.device,
-        "use_cache": None,
+        "use_cache": args.use_cache,
         "limit": args.limit,
         "bootstrap_iters": 100000,
         "gen_kwargs": gen_kwargs,
