@@ -34,6 +34,32 @@ TOKEN_COUNT_KEYS = ("generated_token_count", "reasoning_token_count", "answer_to
 # Multi-IF's IFEval checkers are nondeterministic (langdetect samples), so values may flip.
 NONDETERMINISTIC_KEYS = ("multi_if_accuracy", "multi_if_score")
 PLACEHOLDER = "<<no gold completion for this prompt>>"
+# Metadata the fork's VLLM writes and the gold run (an older mt_eval) did not: the truncated
+# flag and count method of its completion split, and the per-request window plan.
+FORK_ADDED_KEYS = (
+    "truncated",
+    "token_count_method",
+    "max_model_len",
+    "prompt_token_count",
+    "original_prompt_token_count",
+    "prompt_truncated",
+    "prompt_truncation_side",
+    "requested_max_gen_toks",
+    "max_gen_toks",
+)
+
+
+def expected_metadata(gold_meta: dict) -> dict:
+    """Gold metadata under the fork's completion rule, which differs from the gold run's in
+    one case: no closing tag and a normal stop is a direct answer, not reasoning — so
+    reasoning is empty and every word counts as answer (resps is unchanged)."""
+    if gold_meta.get("has_think_end_token") is False and gold_meta["finish_reason"] != "length":
+        return gold_meta | {
+            "reasoning": "",
+            "reasoning_word_count": 0,
+            "answer_word_count": gold_meta["word_count"],
+        }
+    return gold_meta
 
 
 def load_gold(gold_dir: Path):
@@ -120,6 +146,8 @@ def first_difference(ours: str, gold: str, context: int = 80) -> str:
 def compare_records(ours: list, gold: list) -> dict:
     """{field: [doc_id, ...]} for every record field that differs from gold.
 
+    Our metadata is the gold metadata with the fork's FORK_ADDED_KEYS inserted, under the
+    fork's completion rule (expected_metadata).
     Token counts are recomputed from re-encoded text here, so they are only counted (under
     "token_counts (not asserted)"); the multi_if metric values are nondeterministic and skipped.
     """
@@ -140,8 +168,8 @@ def compare_records(ours: list, gold: list) -> dict:
             if mine.get(field) != theirs[field]:
                 add(field, doc_id)
         my_meta = mine["generation_metadata"][0][0]
-        gold_meta = theirs["generation_metadata"][0][0]
-        if list(my_meta) != list(gold_meta):
+        gold_meta = expected_metadata(theirs["generation_metadata"][0][0])
+        if [k for k in my_meta if k not in FORK_ADDED_KEYS] != list(gold_meta):
             add("metadata_keys", doc_id)
         for key, value in gold_meta.items():
             if my_meta.get(key) != value:

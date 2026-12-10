@@ -3,8 +3,8 @@
 A task is pure orchestration: it loads its docs, decides the message lists to generate
 over (scripted history, self-conditioned turns, ...), and turns the model's Generations
 into lm-eval-shaped sample records via io.make_sample_record. All model-aware behavior
-(chat template, thinking config, history wrap, stop handling, metadata) lives in
-MultiTurnLM. Adding a benchmark = one module with a @register class.
+(chat template, thinking config, stop handling, metadata) lives in mt_eval.models.
+Adding a benchmark = one module with a @register class.
 
 Naming contract: Task.NAME becomes the samples filename (samples_<NAME>_<date_id>.jsonl)
 and the results key — judge_vllm derives the taskname back from the filename and routes it
@@ -96,7 +96,7 @@ class Task:
             prompt=generation.prompt,
             gen_kwargs=copy.deepcopy(gen_kwargs),
             resp=generation.text,
-            metadata=generation.metadata,
+            metadata=generation.metadata if generation.logged else None,
             metric_name=self.METRIC,
         )
 

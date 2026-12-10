@@ -40,7 +40,7 @@ class MultiChallenge(Task):
         conversations = [
             [history.message(turn) for turn in doc["CONVERSATION"]] for doc in docs
         ]
-        generations = model.generate_batch(conversations, gen_kwargs)
+        generations = model.generate_batch(conversations, gen_kwargs, task=self.NAME)
 
         return [
             self.record(

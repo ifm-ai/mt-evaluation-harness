@@ -1,20 +1,24 @@
-"""Thinking, as the model's own chat template formats it.
+"""Thinking, as the model's own chat template formats it, and the history built from it.
 
 Templates disagree on how a reasoning trace is shown, and only the template knows:
 
 * which message field carries an assistant turn's trace (`reasoning_content` for Qwen,
-  `think` / `think_fast` / `think_faster` for K2 and the ifm/Jais-3 family, none for gemma-4
-  or Olmo), and whether earlier turns show it at all (Qwen and K2 drop it, ifm shows it);
+  `think` / `think_fast` / `think_faster` for K2 and the ifm/Jais-3 family, `reasoning` for
+  gemma-4, none for Olmo), and whether earlier turns show it at all (Qwen and K2 drop it, ifm
+  shows it);
 * which tag the generation prompt opens thinking with (`<think>`, `<ifm|think_faster>`, ...),
   if it opens one, and which tag closes it.
 
-`ThinkingFormat` reads all of this from the template by rendering probe messages, so no tag or
-field list is hard-coded. History then always sends an earlier assistant turn as
+`ThinkingFormat` reads this from the template by rendering probe messages, so no tag or field
+list is hard-coded. History then always sends an earlier assistant turn as
 ``{"content": answer, <field>: trace}`` and lets the template decide what the model sees.
 
-Fallback, used only when the template never renders a trace: the parent's `think_end_token`
-(the regex the pipeline also gives lm-eval) confirms a tag the prompt ends with as a thinking
-opener (Olmo opens `<think>` but has no reasoning field).
+Splitting a completion into trace and answer is not done here: the fork's own rule
+(`think_end_token`, see models/multiturn.py) produces the answer and `metadata.reasoning`.
+The one history-only decision is `unfinished_trace`.
+
+Fallback, used only when the template never renders a trace: `think_end_token` confirms a tag
+the prompt ends with as a thinking opener (Olmo opens `<think>` but has no reasoning field).
 """
 
 import re
@@ -45,9 +49,10 @@ class ThinkingFormat:
     field   — message key that carries a turn's trace, or None if the template shows none;
     opener  — tag the generation prompt opens thinking with, or None if it opens none;
     closer  — literal tag that closes that block (or the template's own, if the prompt opens
-              none), or None if unknown;
-    closing_pattern — regex that ends a trace in a completion: the pipeline's think_end_token
-              when set, else the escaped closer.
+              none), or None if unknown.
+
+    A warning is printed when think_end_token (which splits completions) would not match the
+    template's closer.
     """
 
     def __init__(self, model):
@@ -89,15 +94,17 @@ class ThinkingFormat:
             tags = _TAG.findall(prompt_end)
             if tags and prompt_end.endswith(tags[-1]) and model.think_end_token:
                 closer = "</" + tags[-1][1:]
-                if re.fullmatch(model.think_end_token, closer):
+                if model.think_end_token.fullmatch(closer):
                     self.opener, self.closer = tags[-1], closer
-        self.closing_pattern = model.think_end_token or (
-            re.escape(self.closer) if self.closer else None
-        )
-        if self.opener and self.closer and not re.fullmatch(self.closing_pattern, self.closer):
+        if (
+            self.opener
+            and model.think_end_token
+            and not model.think_end_token.fullmatch(self.closer)
+        ):
             print(
-                f"[mt_eval] WARNING: think_end_token {self.closing_pattern!r} does not match "
-                f"this template's closing tag {self.closer!r}; traces will not be split",
+                f"[mt_eval] WARNING: think_end_token {model.think_end_token.pattern!r} does "
+                f"not match this template's closing tag {self.closer!r}; traces will not be "
+                "split",
                 flush=True,
             )
 
@@ -116,51 +123,21 @@ class ThinkingFormat:
         )
 
 
-def split_trace(generation, closing_pattern=None):
-    """(trace, answer) for a completed generation.
+def unfinished_trace(generation, thinking: ThinkingFormat):
+    """The trace of a generation whose thinking never closed, or None.
 
-    Prefers the wrapper's own metadata split, then the raw text split at the last closing tag.
-    No closing tag means a direct answer: the whole completion is the answer and there is no
-    trace to carry (the post-processed text, else metadata.reasoning, where the parser parks a
-    completion it could not split).
+    Unfinished: the fork marked it truncated (no closing tag, stopped by length), or it
+    stopped without a closing tag although the prompt left thinking open (the model ended
+    inside its trace). Without a closing tag in a prompt that did not open thinking, the
+    completion is a direct answer (the fork's rule), so None.
     """
-    metadata = getattr(generation, "metadata", None) or {}
-    trace = (metadata.get("reasoning") or "").strip()
-    if trace and metadata.get("matched_think_end_token"):
-        return trace, generation.text
-
-    raw = (getattr(generation, "raw", None) or "").strip()
-    if closing_pattern:
-        matches = list(re.finditer(closing_pattern, raw))
-        if matches:
-            last = matches[-1]
-            return raw[: last.start()].strip(), raw[last.end():].lstrip()
-
-    return "", (generation.text.strip() or trace or raw)
-
-
-def missing_close_trace(generation, thinking: ThinkingFormat):
-    """The unfinished reasoning trace of a generation, or None for a completed one.
-
-    A completion without a closing tag is unfinished when the parser saw a thinking run with
-    no close (metadata), or when the rendered prompt left a thinking block open; otherwise it
-    is a direct answer (thinking off, or closed by the template in the prompt).
-    """
-    metadata = getattr(generation, "metadata", None) or {}
-    raw = (getattr(generation, "raw", None) or "").strip()
-    if not raw:
-        return None
-    if thinking.closing_pattern and re.search(thinking.closing_pattern, raw):
-        return None
-
-    text = (getattr(generation, "text", None) or "").strip()
-    parser_detected_missing_close = metadata.get("has_think_end_token") is False or (
-        not text and bool(metadata.get("reasoning"))
-    )
-    if parser_detected_missing_close or thinking.prompt_opens_thinking(
-        getattr(generation, "prompt", "")
+    metadata = generation.metadata or {}
+    if metadata.get("truncated"):
+        return (metadata.get("reasoning") or "").strip()
+    if metadata.get("has_think_end_token") is False and thinking.prompt_opens_thinking(
+        generation.prompt
     ):
-        return (metadata.get("reasoning") or raw).strip()
+        return (generation.raw or "").strip()
     return None
 
 
@@ -182,16 +159,14 @@ class ThinkingHistory:
         return message
 
     def from_generation(self, generation) -> dict:
-        """History message for a turn the model just produced.
-
-        A trace that never closed has no answer: the turn is shown with empty content and
-        the trace in the thinking field.
-        """
-        unfinished = missing_close_trace(generation, self.thinking)
+        """History message for a turn the model just produced: the answer as content and
+        the trace (metadata.reasoning) in the field. A trace that never closed has no
+        answer: empty content, the trace in the field."""
+        unfinished = unfinished_trace(generation, self.thinking)
         if unfinished is not None:
             return self._message("", unfinished)
-        trace, answer = split_trace(generation, self.thinking.closing_pattern)
-        return self._message(answer, trace)
+        trace = ((generation.metadata or {}).get("reasoning") or "").strip()
+        return self._message(generation.text, trace)
 
     def from_content(self, content: str) -> dict:
         """History message for a turn we did not generate (a dataset-scripted turn): no trace,

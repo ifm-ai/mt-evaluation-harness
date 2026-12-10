@@ -24,7 +24,12 @@ class DummyLLM:
     def __init__(self, model, max_model_len=None):
         self.model = model
         self.llm_engine = SimpleNamespace(
-            model_config=SimpleNamespace(max_model_len=max_model_len or DEFAULT_MAX_MODEL_LEN)
+            # None or -1 (auto-fit): vLLM would pick the window; report the default
+            model_config=SimpleNamespace(
+                max_model_len=max_model_len
+                if max_model_len and max_model_len > 0
+                else DEFAULT_MAX_MODEL_LEN
+            )
         )
         self.requests = 0
 

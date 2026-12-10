@@ -39,7 +39,7 @@ class MockModel:
         field=None, closing_pattern=None, prompt_opens_thinking=lambda prompt: False
     )
 
-    def generate_batch(self, conversations, gen_kwargs):
+    def generate_batch(self, conversations, gen_kwargs, task=None):
         generations = []
         for i, conversation in enumerate(conversations):
             prompt = (

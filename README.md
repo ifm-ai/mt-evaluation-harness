@@ -57,9 +57,11 @@ mt-eval --model vllm --apply_chat_template --log_samples --trust_remote_code \
 ```
 
 `--model_args` takes the JSON `helpers.get_model_args` produces, or lm-eval csv `k=v`.
-Wrapper-consumed keys: `pretrained`, `max_model_len`, `enable_thinking`, `chat_template_args`
-(`{"reasoning_effort": "low"|"high"}` for jais-3/xllm), `think_end_token`,
-`log_completion_metadata`, `max_gen_toks`, `trust_remote_code`; everything else goes to
+Model args read by mt-eval, with the fork's `vllm` names, defaults and checks: `pretrained`,
+`max_model_len` (`-1`: the engine picks the window), `enable_thinking` (requires
+`think_end_token`), `chat_template_args` (`{"reasoning_effort": "low"|"high"}` for
+jais-3/xllm), `think_end_token`, `log_completion_metadata`, `max_gen_toks`, `truncation_side`
+(`none`|`left`|`right`|`middle`), `min_gen_toks`, `trust_remote_code`; everything else goes to
 `vllm.LLM`.
 `helpers.get_ckpt_venv` is the source of truth for the venv. In `think_end_token`, note the
 doubled backslashes: inside JSON a lone `\|` is an invalid escape.
@@ -125,11 +127,27 @@ From that render it reads:
   (`<ifm|think_faster>` at low effort selects `think_faster`).
 - `opener`: the tag the generation prompt ends with when it opens thinking (Qwen3.5
   `<think>\n`); `None` when the model opens it itself (Qwen3) or the prompt closes it.
-- `closer` / `closing_pattern`: the closing tag; `think_end_token` from model_args overrides it.
+- `closer`: the closing tag the template uses.
 
 Fallback, used only when the template renders no trace at all (Olmo-3): if the prompt ends with
 `<X>` and `think_end_token` matches `</X>`, `<X>` is the opener. A warning is printed if
 `think_end_token` does not match the closer the template uses.
+
+### Generation: the fork's own rules
+
+Everything a single generation shares with an lm-eval `vllm` run is the fork's code, not a
+copy: `MultiTurnLM` borrows the fork's `VLLM` methods (`_FORK_METHODS` in
+`models/multiturn.py`). Both harnesses therefore resolve gen kwargs, fit each prompt into the
+window (`max_model_len`, `truncation_side`, `min_gen_toks`), split a completion at the last
+`think_end_token` match and write the same completion metadata, including `truncated`,
+`token_count_method` and the per-request window plan (`prompt_token_count`,
+`prompt_truncated`, `max_gen_toks`, ...). With thinking on, only eos stops the engine; task
+stops are cut from the answer afterwards. Without vLLM installed (CPU, `--model dummy`) the
+fork's module is imported against placeholder `vllm` modules that are removed right after.
+
+The split, as the fork does it: a closing tag splits trace and answer; no closing tag and
+`finish_reason == "length"` is an unfinished trace (`truncated`, empty answer); no closing tag
+and a normal stop is a direct answer.
 
 ### History rule
 
@@ -143,11 +161,13 @@ are passed unchanged.
 2. *(parent)* Grade the answer only, not the trace or tags.
 3. *(parent)* No answer extractable: judge the reasoning instead, truncated to its last
    `REASONING_TAIL_NUM_CHARS_TO_KEEP` characters. Judging only; the trace stays out of content.
-4. Unfinished reasoning (no closing tag, while the prompt or the metadata says thinking was
-   open) goes to the thinking field with empty content: `{"content": "", <field>: raw}`.
+4. Unfinished reasoning goes to the thinking field with empty content:
+   `{"content": "", <field>: raw}`. Unfinished means the fork marked it `truncated`, or it
+   stopped without a closing tag although the prompt opened thinking: the model ended inside
+   its trace. That second case is the one history-only rule (`unfinished_trace`); the fork
+   calls it a direct answer, which only changes `metadata.reasoning`, not `resps`.
 5. No closing tag and thinking was not open (low effort closes it in the prompt, or
    `enable_thinking=False`): the completion is a direct answer and goes to content.
-   `missing_close_trace` tells rule 4 from rule 5.
 6. Judge input and history are independent:
 
    | | judge input | history content | history thinking |
@@ -159,11 +179,6 @@ are passed unchanged.
 `configs.THINKING_CLOSING_TAGS` in the parent misses `</ifm|think_fast>`; `ThinkingFormat` warns
 when `think_end_token` does not cover the template's closer.
 
-Two fork differences, invisible downstream: thinking metadata is keyed on `think_end_token` alone
-rather than `enable_thinking OR think_end_token`, avoiding the `reasoning_effort=low` artifact
-where `resps[0][0]` is `""`; and context-window fitting caps `max_tokens` directly instead of
-relying on lm-eval's no-op truncation plus vLLM's clamp.
-
 In-task scoring reuses lm-eval's IFEval checkers, which call `langdetect.detect()`. That samples,
 so scores are not bit-reproducible: ~0.3% of records flip between identical runs, moving the
 headline in the 4th decimal. Rankings are unaffected. Same for `ifeval` / `ifeval_ar`.
@@ -171,24 +186,28 @@ headline in the 4th decimal. Rankings are unaffected. Same for `ifeval` / `ifeva
 ## Tests
 
 `pytest`, laid out like `lm-evaluation-harness/tests/`, CPU only. Marked tiers skip themselves
-when what they need is absent; tiers overlap (271 tests in total).
+when what they need is absent; tiers overlap (300 tests in total).
 
 | selector | n | needs |
 |---|---|---|
-| *(no marker)* | 43 | nothing |
-| `-m needs_benchmarks` | 37 | benchmark files under `LOCAL_BENCHMARK_PATH` |
+| *(no marker)* | 60 | nothing |
+| `-m needs_benchmarks` | 49 | benchmark files under `LOCAL_BENCHMARK_PATH` |
 | `-m needs_pipeline` | 192 | the parent repo importable (`configs`) |
-| `-m needs_gold` | 25 | the gold samples under `MT_EVAL_GOLD_DIR` |
+| `-m needs_gold` | 37 | the gold samples under `MT_EVAL_GOLD_DIR` |
 | `-m needs_judge` | 3 | an importable `judge_registry` (torch, vllm) |
 
 Gold labels: `MT_EVAL_GOLD_DIR` defaults to the Qwen3.5-4B thinking-high run. `test_gold.py`
 replays its completions through every task (`tests/gold.py::ReplayLLM`, a `DummyLLM` that answers
-with the recorded completion) and requires every prompt and record to match the gold files.
+with the recorded completion) and requires every prompt and record to match the gold files. The
+gold run predates the fork's newer metadata, so records may only differ by the keys the fork
+adds (`FORK_ADDED_KEYS`) and by the fork's no-close-tag rule on `metadata.reasoning` (multi_if
+docs 560 and 1025); `resps` and prompts are exact.
 
 | file | covers |
 |---|---|
 | `test_gold.py` | every task reproduces the gold prompts and records |
-| `test_thinking.py` | `ThinkingFormat` per template family, the history rules, split/postprocess |
+| `test_thinking.py` | `ThinkingFormat` per template family, the history rules |
+| `test_generation.py` | the fork's borrowed members; window, truncation, `min_gen_toks`, `-1`, stops |
 | `test_dummy.py` | full CLI runs on the dummy engine: counts, record layout, history, cut turns |
 | `test_tasks.py` | task flows over real benchmark data |
 | `test_output_faithfulness.py` | record schema against a vendored fork sample |

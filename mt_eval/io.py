@@ -38,11 +38,13 @@ def make_sample_record(
     filter name "none" like any lm-eval task without a filter pipeline).
     ``gen_kwargs`` is the task-defaults-updated-by-CLI dict, recorded verbatim as arg_1
     (i.e. pre-modify_gen_kwargs, exactly what lm-eval records from Instance.args).
+    ``metadata`` None (log_completion_metadata off) leaves generation_metadata out, as the
+    evaluator does when no request carries any.
     The trailing ``<metric_name>: 0.0`` is the placeholder the judge overwrites at scoring
     time (judge_vllm writes acc,none into results_*.json; per-sample placeholder mirrors
     lm-eval's example.update(metrics)).
     """
-    return {
+    record = {
         "doc_id": doc_id,
         "doc": doc,
         "target": target,
@@ -59,6 +61,9 @@ def make_sample_record(
         "generation_metadata": [[metadata]],
         metric_name: 0.0,
     }
+    if metadata is None:
+        del record["generation_metadata"]
+    return record
 
 
 def build_results_dict(

@@ -13,7 +13,7 @@ import pytest
 from mt_eval.__main__ import main
 
 from .conftest import BENCHMARK_PATH, GOLD_DIR, PIPELINE
-from .gold import GOLD_TASKS, load_gold
+from .gold import FORK_ADDED_KEYS, GOLD_TASKS, load_gold
 
 pytestmark = pytest.mark.needs_benchmarks
 
@@ -98,14 +98,15 @@ def test_full_run_writes_every_record(qwen_full):
 
 @pytest.mark.needs_gold
 def test_records_have_the_gold_layout(qwen_full):
-    """Same record keys and metadata keys, in the same order, as the gold run's files."""
+    """Same record keys and metadata keys, in the same order, as the gold run's files, plus
+    the keys the fork adds (FORK_ADDED_KEYS)."""
     written, _ = qwen_full
     gold, _ = load_gold(GOLD_DIR)
     for task in GOLD_TASKS:
         ours, theirs = written[task][0], gold[task][0]
         assert list(ours) == list(theirs), task
         assert list(ours["arguments"]["gen_args_0"]) == ["arg_0", "arg_1"], task
-        assert list(ours["generation_metadata"][0][0]) == list(
+        assert [k for k in ours["generation_metadata"][0][0] if k not in FORK_ADDED_KEYS] == list(
             theirs["generation_metadata"][0][0]
         ), task
 

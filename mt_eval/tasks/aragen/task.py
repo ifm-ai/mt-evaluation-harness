@@ -38,7 +38,7 @@ class AraGenBase(Task):
             primary_convs.append(conv)
             meta.append((i, r, rnd))
 
-        primary_gens = model.generate_batch(primary_convs, gen_kwargs)
+        primary_gens = model.generate_batch(primary_convs, gen_kwargs, task=self.NAME)
 
         r2_idx = [i for i, (_, _, rnd) in enumerate(meta) if rnd == 2]
         r2_convs = [
@@ -49,7 +49,11 @@ class AraGenBase(Task):
             ]
             for i in r2_idx
         ]
-        r2_gens = model.generate_batch(r2_convs, gen_kwargs) if r2_convs else []
+        r2_gens = (
+            model.generate_batch(r2_convs, gen_kwargs, task=f"{self.NAME} round 2 turn 2")
+            if r2_convs
+            else []
+        )
         r2_gen_by_i = dict(zip(r2_idx, r2_gens))
 
         samples = []

@@ -4,7 +4,8 @@ Part 1 checks what ThinkingFormat reads from each template (no tag or field is h
 mt_eval, so this table is the contract). Part 2 renders every history case through the real
 template — scripted turns (C), our own completed turn (D1), a direct answer (D2) and a trace
 that never closed (D3) — for every template and pipeline configuration. Part 3 unit-tests the
-trace/answer split rules with no tokenizer.
+one history-only rule (unfinished_trace) with no tokenizer; the trace/answer split itself is
+the fork's (test_generation.py).
 
 CPU only: tokenizers come from the HF cache; a template that is not cached is skipped.
 """
@@ -13,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from mt_eval.models.multiturn import Generation, postprocess_response_text
-from mt_eval.models.thinking import ThinkingHistory, missing_close_trace, split_trace
+from mt_eval.models.multiturn import Generation
+from mt_eval.models.thinking import ThinkingHistory, unfinished_trace
 
 from .conftest import PIPELINE, TEMPLATE_MODELS, build_model
 
@@ -111,13 +112,18 @@ def test_prompt_opens_thinking_exactly_when_the_template_opens_it(name, config):
 # ── part 2: every history case, rendered by the real template ───────────────────────
 
 def completed(model, trace, answer):
-    """A generation that thought and answered, shaped like MultiTurnLM's output."""
+    """A generation that thought and answered, with the metadata the fork's split writes."""
     closer = model.thinking.closer or "</think>"
     return Generation(
         text=answer,
         raw=f"{trace}{closer}\n\n{answer}",
         prompt="",
-        metadata={"reasoning": trace, "matched_think_end_token": closer},
+        metadata={
+            "has_think_end_token": True,
+            "matched_think_end_token": closer,
+            "truncated": False,
+            "reasoning": trace,
+        },
     )
 
 
@@ -199,7 +205,7 @@ def test_unfinished_trace_is_never_shown_as_an_answer(name, config):
         text="",
         raw="UNFINISHED_TRACE",
         prompt="",
-        metadata={"has_think_end_token": False, "reasoning": "UNFINISHED_TRACE"},
+        metadata={"has_think_end_token": False, "truncated": True, "reasoning": "UNFINISHED_TRACE"},
     )
     message = ThinkingHistory(model).from_generation(generation)
     assert message["content"] == ""
@@ -220,64 +226,39 @@ def test_three_generated_turns_render(name, config):
     assert [m["role"] for m in conversation] == ["user", "assistant"] * 3
 
 
-# ── part 3: split rules, no tokenizer ───────────────────────────────────────────────
+# ── part 3: the unfinished-trace rule, no tokenizer ─────────────────────────────────
 
 OPEN = SimpleNamespace(
-    field="think",
-    opener="<think>",
-    closer="</think>",
-    closing_pattern="</think>",
     prompt_opens_thinking=lambda prompt: (prompt or "").rstrip().endswith("<think>"),
 )
 
 
-def test_split_trace_separates_a_closed_trace():
-    generation = Generation("ignored", "trace</think>\n\nFINAL", "", {})
-    assert split_trace(generation, "</think>") == ("trace", "FINAL")
+def generation(raw, prompt="", **metadata):
+    return Generation(text=raw, raw=raw, prompt=prompt, metadata=metadata)
 
 
-def test_split_trace_prefers_the_metadata_split():
-    generation = Generation(
-        "FINAL", "raw", "", {"reasoning": "trace", "matched_think_end_token": "</think>"}
-    )
-    assert split_trace(generation, "</think>") == ("trace", "FINAL")
+def test_a_trace_cut_by_length_is_unfinished():
+    cut = generation("trace", has_think_end_token=False, truncated=True, reasoning="trace")
+    assert unfinished_trace(cut, OPEN) == "trace"
 
 
-def test_split_trace_reports_no_trace_for_a_direct_answer():
-    assert split_trace(Generation("DIRECT", "DIRECT", "", {}), "</think>") == ("", "DIRECT")
-
-
-def test_missing_close_from_metadata_is_unfinished():
-    generation = Generation("", "trace", "", {"has_think_end_token": False, "reasoning": "trace"})
-    assert missing_close_trace(generation, OPEN) == "trace"
-
-
-def test_missing_close_after_an_open_prompt_is_unfinished():
-    """No think_end_token (instruct run) but the prompt opened thinking: the metadata cannot
-    tell, the prompt can."""
-    assert missing_close_trace(Generation("trace", "trace", "<think>\n", {}), OPEN) == "trace"
+def test_a_stop_inside_an_open_trace_is_unfinished():
+    """No closing tag and a normal stop: the fork calls it a direct answer, but the prompt
+    opened thinking, so for history it is a trace that never closed (gold multi_if 560/1025)."""
+    stopped = generation("trace", "<think>\n", has_think_end_token=False, truncated=False)
+    assert unfinished_trace(stopped, OPEN) == "trace"
 
 
 def test_no_close_after_a_closed_prompt_is_a_direct_answer():
-    generation = Generation("DIRECT", "DIRECT", "<think>\n</think>\n", {})
-    assert missing_close_trace(generation, OPEN) is None
+    direct = generation("DIRECT", "<think>\n</think>\n", has_think_end_token=False, truncated=False)
+    assert unfinished_trace(direct, OPEN) is None
 
 
 def test_a_closed_trace_is_not_unfinished():
-    assert missing_close_trace(Generation("FINAL", "trace</think>FINAL", "<think>\n", {}), OPEN) is None
+    closed = generation("trace</think>FINAL", "<think>\n", has_think_end_token=True, truncated=False)
+    assert unfinished_trace(closed, OPEN) is None
 
 
-@pytest.mark.parametrize(
-    "raw, prompt, think_end_token, expected",
-    [
-        ("trace</think>FINAL", "<think>\n", None, "FINAL"),
-        ("unfinished trace", "<think>\n", None, "unfinished trace"),
-        ("Explain </think> literally", "<think>\n</think>\n", None, "Explain </think> literally"),
-        ("FINAL", "<think>\n", "</think>", "FINAL"),
-    ],
-    ids=["open-prompt-split", "open-prompt-unfinished", "closed-prompt-untouched", "already-split"],
-)
-def test_postprocess_splits_only_when_the_prompt_left_thinking_open(
-    raw, prompt, think_end_token, expected
-):
-    assert postprocess_response_text(raw, prompt, [], think_end_token, OPEN) == expected
+def test_a_run_without_think_end_token_never_has_a_trace():
+    """Instruct runs set no think_end_token: the fork does not split, nor does history."""
+    assert unfinished_trace(generation("text", "<think>\n"), OPEN) is None

@@ -50,7 +50,7 @@ class MTBenchBase(Task):
         turn1_convs = [
             [{"role": "user", "content": q["turns"][0]}] for q in questions
         ]
-        turn1_gens = model.generate_batch(turn1_convs, gen_kwargs)
+        turn1_gens = model.generate_batch(turn1_convs, gen_kwargs, task=f"{self.NAME} turn 1")
 
         # Turn-2 history carries the model's OWN turn-1 output: the answer as content, the
         # trace in the template's thinking field, if it has one.
@@ -63,7 +63,7 @@ class MTBenchBase(Task):
             ]
             for q, g1 in zip(questions, turn1_gens)
         ]
-        turn2_gens = model.generate_batch(turn2_convs, gen_kwargs)
+        turn2_gens = model.generate_batch(turn2_convs, gen_kwargs, task=f"{self.NAME} turn 2")
 
         samples = []
         for i, (q, g1, g2) in enumerate(zip(questions, turn1_gens, turn2_gens)):

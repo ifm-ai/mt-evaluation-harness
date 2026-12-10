@@ -1,7 +1,7 @@
 import json
 
 from .. import Task, read_jsonl, register
-from ...models.thinking import ThinkingHistory, missing_close_trace, split_trace
+from ...models.thinking import ThinkingHistory, unfinished_trace
 from .utils import import_ifeval, print_summary, results_entry, score_records
 
 
@@ -80,20 +80,19 @@ class MultiIF(Task):
                 f"[mt_eval] {self.NAME}: turn {turn_idx + 1} -> {len(active)} conversations",
                 flush=True,
             )
-            outputs = model.generate_batch(batch, gen_kwargs)
+            outputs = model.generate_batch(
+                batch, gen_kwargs, task=f"{self.NAME} turn {turn_idx + 1}"
+            )
             for i, gen in zip(active, outputs):
                 # Build the history message BEFORE touching the generation: it reads the
-                # untouched text/raw/metadata to decide trace-vs-answer.
+                # untouched text/metadata to decide trace-vs-answer.
                 histories[i].append(history.from_generation(gen))
                 # What the IFEval checkers verify: the final answer, or — when thinking
                 # never closed — the raw trace as the fallback response (policy rule 3),
                 # which also shows up as `no_close_tag` in the scoring diagnostics.
-                unfinished = missing_close_trace(gen, model.thinking)
+                unfinished = unfinished_trace(gen, model.thinking)
                 if unfinished is not None:
                     gen.text = unfinished
-                else:
-                    _, answer = split_trace(gen, model.thinking.closing_pattern)
-                    gen.text = answer
                 generations[i][turn_idx] = gen
 
         samples, doc_id = [], 0

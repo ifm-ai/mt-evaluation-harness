@@ -19,7 +19,14 @@ import pytest
 from mt_eval.tasks import get_task
 
 from .conftest import BENCHMARK_PATH, GOLD_DIR, build_model, save_with_tracker
-from .gold import GOLD_TASKS, ReplayLLM, asserted, compare_records, first_difference, load_gold
+from .gold import (
+    GOLD_TASKS,
+    ReplayLLM,
+    asserted,
+    compare_records,
+    first_difference,
+    load_gold,
+)
 
 pytestmark = [pytest.mark.needs_gold, pytest.mark.needs_benchmarks]
 
@@ -40,7 +47,7 @@ def run(task, effort, gold):
         if effort:
             model_args["chat_template_args"] = {"reasoning_effort": effort}
         model = build_model(**model_args)
-        model.llm = engine = ReplayLLM(model, records[task])
+        model.model = engine = ReplayLLM(model, records[task])
         samples = get_task(task, benchmark_path=BENCHMARK_PATH).run(
             model, dict(config["gen_kwargs"])
         )
@@ -73,6 +80,32 @@ def test_records_match_gold(task, effort, gold):
     samples, _ = run(task, effort, gold)
     diffs = asserted(compare_records(samples, gold[0][task]))
     assert not diffs, {field: ids[:10] for field, ids in diffs.items()}
+
+
+@pytest.mark.parametrize("task, effort", CELLS)
+def test_fork_metadata_matches_the_run(task, effort, gold):
+    """The keys the fork adds (FORK_ADDED_KEYS) describe this run: the gold window and
+    budget, nothing cut, and `truncated` exactly for the traces stopped by length."""
+    samples, _ = run(task, effort, gold)
+    records, config = gold
+    window = config["model_args"]["max_model_len"]
+    requested = config["gen_kwargs"]["max_gen_toks"]
+    for mine, theirs in zip(samples, records[task]):
+        meta, gold_meta = mine["generation_metadata"][0][0], theirs["generation_metadata"][0][0]
+        expected = {
+            "truncated": gold_meta["has_think_end_token"] is False
+            and gold_meta["finish_reason"] == "length",
+            "max_model_len": window,
+            "original_prompt_token_count": meta["prompt_token_count"],
+            "prompt_truncated": False,
+            "prompt_truncation_side": None,
+            "requested_max_gen_toks": requested,
+            "max_gen_toks": min(requested, window - meta["prompt_token_count"]),
+        }
+        assert {k: meta[k] for k in expected} == expected, theirs["doc_id"]
+        assert meta["token_count_method"] in (
+            "delimiter_ids", "decode_offsets", "retokenized", "generated_token_count"
+        )
 
 
 def _closest_gold_prompt(prompt, records):
