@@ -60,7 +60,9 @@ def parse_args():
     parser.add_argument(
         "--benchmark_path",
         default=None,
-        help="override LOCAL_BENCHMARK_PATH (default /jais3/data/jais_2/benchmarks)",
+        help="benchmark data directory (default: $LOCAL_BENCHMARK_PATH, else "
+        "/jais3/data/jais_2/benchmarks); with eval.py, set LOCAL_BENCHMARK_PATH in the "
+        "cluster profile's `env` (clusters.yaml)",
     )
     # lm-eval compatibility flags
     parser.add_argument("--apply_chat_template", action="store_true")

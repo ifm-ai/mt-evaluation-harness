@@ -32,6 +32,17 @@ PYTHONPATH=<your-copy>/mt-evaluation-harness python -m mt_eval --model vllm …
 
 ## Usage
 
+Benchmark data is read from `$LOCAL_BENCHMARK_PATH` (default `/jais3/data/jais_2/benchmarks`),
+one subdirectory per benchmark: `MultiChallenge/`, `MT_Bench/`, `MT_Bench_arabic/`, `MultiIF/`,
+`aragen/`. For `eval.py --sbatch`, set it in the cluster profile in `clusters.yaml`:
+
+```yaml
+    env:
+      LOCAL_BENCHMARK_PATH: /path/to/benchmarks
+```
+
+`--benchmark_path` overrides it for a direct `mt-eval` call.
+
 `eval.py --sbatch` builds the whole job wrap (env, venv, results dir, harness command); there is
 no runner script here.
 
