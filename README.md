@@ -32,16 +32,11 @@ PYTHONPATH=<your-copy>/mt-evaluation-harness python -m mt_eval --model vllm …
 
 ## Usage
 
-Benchmark data is read from `$LOCAL_BENCHMARK_PATH` (default `/jais3/data/jais_2/benchmarks`),
-one subdirectory per benchmark: `MultiChallenge/`, `MT_Bench/`, `MT_Bench_arabic/`, `MultiIF/`,
-`aragen/`. For `eval.py --sbatch`, set it in the cluster profile in `clusters.yaml`:
-
-```yaml
-    env:
-      LOCAL_BENCHMARK_PATH: /path/to/benchmarks
-```
-
-`--benchmark_path` overrides it for a direct `mt-eval` call.
+Benchmark data is read from the current directory, one subdirectory per benchmark:
+`MultiChallenge/`, `MT_Bench/`, `MT_Bench_arabic/`, `MultiIF/`, `aragen/`. `eval.py` runs
+mt-eval from its `--benchmark-path` (default `<gen-eval-arabic>/local_benchmarks`), for
+local and sbatch runs alike. For a direct `mt-eval` call, run it from that directory or pass
+`--benchmark_path`.
 
 `eval.py --sbatch` builds the whole job wrap (env, venv, results dir, harness command); there is
 no runner script here.
@@ -205,7 +200,7 @@ when what they need is absent; tiers overlap (305 tests in total).
 | selector | n | needs |
 |---|---|---|
 | *(no marker)* | 60 | nothing |
-| `-m needs_benchmarks` | 54 | benchmark files under `LOCAL_BENCHMARK_PATH` |
+| `-m needs_benchmarks` | 54 | benchmark files under `$MT_EVAL_BENCHMARK_PATH` (default `<gen-eval-arabic>/local_benchmarks`) |
 | `-m needs_pipeline` | 197 | the parent repo importable (`configs`) |
 | `-m needs_gold` | 37 | the gold samples under `MT_EVAL_GOLD_DIR` |
 | `-m needs_judge` | 3 | an importable `judge_registry` (torch, vllm) |
@@ -238,7 +233,7 @@ installed `mt_eval` on `sys.path`.
 
 ## Adding a task
 
-1. Stage the data under `LOCAL_BENCHMARK_PATH` in its own subdirectory.
+1. Stage the data in its own subdirectory of the benchmarks directory.
 2. Create `mt_eval/tasks/<name>/` with `task.py` and an `__init__.py` holding
    `from . import task`.
 3. In `task.py`: subclass `Task`, set `NAME` (becomes the samples filename and results key) and

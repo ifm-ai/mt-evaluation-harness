@@ -14,15 +14,10 @@ match what that expects (e.g. "multichallenge").
 
 import copy
 import json
-import os
 from pathlib import Path
 
 from ..io import make_sample_record
 
-# configs.LOCAL_BENCHMARK_PATH in the parent pipeline
-LOCAL_BENCHMARK_PATH = Path(
-    os.environ.get("LOCAL_BENCHMARK_PATH", "/jais3/data/jais_2/benchmarks")
-)
 
 # stop strings shared by the pipeline's generate_until task configs (multichallenge.yaml);
 # the model's decoded eos is appended at sampling time by the model wrapper
@@ -66,7 +61,8 @@ class Task:
     UNTIL = DEFAULT_UNTIL
 
     def __init__(self, benchmark_path: Path = None, limit: int = None):
-        self.benchmark_path = Path(benchmark_path or LOCAL_BENCHMARK_PATH)
+        # default: the working directory (eval.py runs the harness from the benchmarks dir)
+        self.benchmark_path = Path(benchmark_path or ".").resolve()
         self.limit = limit
         self._docs = None
 

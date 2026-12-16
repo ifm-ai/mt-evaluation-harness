@@ -8,7 +8,7 @@ from ...models.thinking import ThinkingHistory
 
 class AraGenBase(Task):
     METRIC = "judge_score_placeholder"
-    BENCH_FILE = None  # jsonl under LOCAL_BENCHMARK_PATH/aragen/
+    BENCH_FILE = None  # jsonl under the benchmark path/aragen/
 
     def load_docs(self) -> list:
         rows = read_jsonl(self.benchmark_path / "aragen" / self.BENCH_FILE)

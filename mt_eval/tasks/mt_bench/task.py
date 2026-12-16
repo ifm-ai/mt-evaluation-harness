@@ -23,7 +23,7 @@ from ...models.thinking import ThinkingHistory
 
 class MTBenchBase(Task):
     METRIC = "judge_score_placeholder"
-    BENCH_DIR = None  # subdir under LOCAL_BENCHMARK_PATH, FastChat file layout
+    BENCH_DIR = None  # subdir under the benchmark path, FastChat file layout
 
     def load_docs(self) -> list:
         bench = self.benchmark_path / self.BENCH_DIR

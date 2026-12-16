@@ -3,7 +3,7 @@
 Tiers, so the fast tier runs anywhere:
 
 * unmarked        — pure unit tests. No GPU, no cluster paths, no network.
-* needs_benchmarks — reads the real benchmark files under LOCAL_BENCHMARK_PATH.
+* needs_benchmarks — reads the real benchmark files under BENCHMARK_PATH (MT_EVAL_BENCHMARK_PATH).
 * needs_pipeline   — imports the parent jais-3-evals repo (configs, judge_registry).
 
 Marked tests skip themselves when what they need is absent, so a plain `pytest` is green
@@ -29,8 +29,10 @@ for path in (FORK, HARNESS):
     if path.is_dir() and str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+# the parent repo's default benchmarks dir (configs.BENCHMARKS_DIR); override with
+# MT_EVAL_BENCHMARK_PATH
 BENCHMARK_PATH = Path(
-    os.environ.get("LOCAL_BENCHMARK_PATH", "/jais3/data/jais_2/benchmarks")
+    os.environ.get("MT_EVAL_BENCHMARK_PATH", PIPELINE / "local_benchmarks")
 )
 
 # Gold labels: a real Qwen3.5-4B (thinking) run of every multi-turn task. The gold tests
@@ -104,7 +106,7 @@ def _judge_importable() -> bool:
 
 def pytest_configure(config):
     config.addinivalue_line(
-        "markers", "needs_benchmarks: requires the benchmark data under LOCAL_BENCHMARK_PATH"
+        "markers", "needs_benchmarks: requires the benchmark data under BENCHMARK_PATH (MT_EVAL_BENCHMARK_PATH)"
     )
     config.addinivalue_line(
         "markers", "needs_pipeline: requires the parent jais-3-evals repo on sys.path"
