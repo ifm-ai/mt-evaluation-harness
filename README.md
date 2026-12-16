@@ -33,7 +33,8 @@ PYTHONPATH=<your-copy>/mt-evaluation-harness python -m mt_eval --model vllm …
 ## Usage
 
 Benchmark data is read from the current directory, one subdirectory per benchmark:
-`MultiChallenge/`, `MT_Bench/`, `MT_Bench_arabic/`, `MultiIF/`, `aragen/`. `eval.py` runs
+`MultiChallenge/`, `MT_Bench/`, `aragen/`. `multi_if` and `mt_bench_arabic` load from Hugging
+Face instead, at a pinned commit. `eval.py` runs
 mt-eval from its `--benchmark-path` (default `<gen-eval-arabic>/local_benchmarks`), for
 local and sbatch runs alike. For a direct `mt-eval` call, run it from that directory or pass
 `--benchmark_path`.

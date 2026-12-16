@@ -1,6 +1,10 @@
+import csv
 import json
+import sys
 
-from .. import Task, read_jsonl, register
+from huggingface_hub import hf_hub_download
+
+from .. import Task, register
 from ...models.thinking import ThinkingHistory, unfinished_trace
 from .utils import import_ifeval, print_summary, results_entry, score_records
 
@@ -37,7 +41,12 @@ class MultiIF(Task):
     # computed here at generation time (see utils.py) exactly as lm-eval's own `ifeval` does.
     # There is no judge and no JUDGE_REGISTRY entry.
     METRIC = "multi_if_accuracy"
-    DATA_FILE = "MultiIF/benchmark_questions_english.jsonl"
+    # facebook/Multi-IF, English rows. Read with hf_hub_download (not `datasets`) so offline runs
+    # (HF_HUB_OFFLINE=1) find the cached file by its pinned commit.
+    REPO = "facebook/Multi-IF"
+    REVISION = "0ab97ce0b45c7f57772e8ba2ac1616f4b00bd3aa"  # HF commit, pinned 2026-12-13
+    DATA_FILE = "multiIF_20241018.csv"
+    LANGUAGE = "English"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -45,7 +54,15 @@ class MultiIF(Task):
         self._diagnostics = None
 
     def load_docs(self) -> list:
-        rows = read_jsonl(self.benchmark_path / self.DATA_FILE)
+        path = hf_hub_download(self.REPO, self.DATA_FILE, repo_type="dataset", revision=self.REVISION)
+        csv.field_size_limit(sys.maxsize)
+        with open(path, encoding="utf-8", newline="") as f:
+            # empty cells (absent turns) -> None, as in the source's own loader
+            rows = [
+                {k: (v if v != "" else None) for k, v in row.items()}
+                for row in csv.DictReader(f)
+                if row["language"] == self.LANGUAGE
+            ]
         rows = rows[: self.limit] if self.limit else rows
         return [_parse_conversation(row) for row in rows]
 
@@ -146,9 +163,10 @@ class MultiIF(Task):
         config = super().task_config()
         config.update(
             {
-                "dataset_path": "json",
-                "dataset_kwargs": {"data_files": {"test": self.DATA_FILE}},
+                "dataset_path": self.REPO,
+                "dataset_kwargs": {"revision": self.REVISION, "data_files": {"test": self.DATA_FILE}},
                 "test_split": "test",
+                "language": self.LANGUAGE,
             }
         )
         return config

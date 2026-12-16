@@ -14,8 +14,13 @@ turns, present for the NEED_REF_CATS categories), and prev_answer (turn-2 rows: 
 model's turn-1 answer). target = the reference turn text when available else "" (the
 1-10 judge grades against the reference, not an exact target).
 
-MT-Bench-Arabic is the same task over MT_Bench_arabic/ (same file layout).
+MT-Bench-Arabic is the same task over the QCRI/mt-bench-ar Hugging Face Space (same file
+layout), with 11 typos in the questions corrected (see TYPO_FIXES).
 """
+
+from pathlib import Path
+
+from huggingface_hub import hf_hub_download
 
 from .. import Task, read_jsonl, register
 from ...models.thinking import ThinkingHistory
@@ -25,13 +30,15 @@ class MTBenchBase(Task):
     METRIC = "judge_score_placeholder"
     BENCH_DIR = None  # subdir under the benchmark path, FastChat file layout
 
+    def data_file(self, name: str) -> Path:
+        return self.benchmark_path / self.BENCH_DIR / name
+
     def load_docs(self) -> list:
-        bench = self.benchmark_path / self.BENCH_DIR
         questions = sorted(
-            read_jsonl(bench / "question.jsonl"), key=lambda q: q["question_id"]
+            read_jsonl(self.data_file("question.jsonl")), key=lambda q: q["question_id"]
         )
         references = {}
-        ref_file = bench / "reference_answer" / "gpt-4.jsonl"
+        ref_file = self.data_file("reference_answer/gpt-4.jsonl")
         if ref_file.exists():
             for row in read_jsonl(ref_file):
                 references[row["question_id"]] = row["choices"][0]["turns"]
@@ -117,4 +124,54 @@ class MTBench(MTBenchBase):
 @register
 class MTBenchArabic(MTBenchBase):
     NAME = "mt_bench_arabic"
-    BENCH_DIR = "MT_Bench_arabic"
+    # Read with hf_hub_download (not `datasets`) so offline runs (HF_HUB_OFFLINE=1) find the
+    # cached files by their pinned commit. The repo is a Space, not a dataset.
+    REPO = "QCRI/mt-bench-ar"
+    REVISION = "26f3a6bcbadd03373d4232add992d5803c7af558"  # HF commit, pinned 2026-12-16
+    BENCH_DIR = "data/mt_bench_ar"  # subdir in the Space
+    # (question_id, turn) -> (text in the Space, corrected text). Earlier results were generated
+    # with these corrections, so keeping them keeps the prompts identical.
+    TYPO_FIXES = {
+        (90, 2): ("تستخدام", "تستخدم"),
+        (122, 1): ("[اكتب", "اكتب"),
+        (123, 1): ("[اكتب", "اكتب"),
+        (124, 2): ("؟?", "؟"),
+        (126, 1): ("التخرين", "التخزين"),
+        (127, 1): ("أعدلد", "أعداد"),
+        (129, 1): ("مصقوفتين", "مصفوفتين"),
+        (130, 1): ("مصقوفتين", "مصفوفتين"),
+        (132, 1): ("يإحدى", "بإحدى"),
+        (135, 2): ("اقترج", "اقترح"),
+        (139, 2): ("'b' و '' و 'c'", "'b' و 'c'"),
+    }
+
+    def data_file(self, name: str) -> Path:
+        return Path(
+            hf_hub_download(
+                self.REPO, f"{self.BENCH_DIR}/{name}", repo_type="space", revision=self.REVISION
+            )
+        )
+
+    def load_docs(self) -> list:
+        questions = super().load_docs()
+        for question in questions:
+            for i, text in enumerate(question["turns"]):
+                fix = self.TYPO_FIXES.get((question["question_id"], i + 1))
+                if fix:
+                    if text.count(fix[0]) != 1:
+                        raise ValueError(f"typo fix for question {question['question_id']} does not apply")
+                    question["turns"][i] = text.replace(*fix)
+        return questions
+
+    def task_config(self) -> dict:
+        config = super().task_config()
+        config.update(
+            {
+                "dataset_path": f"spaces/{self.REPO}",
+                "dataset_kwargs": {
+                    "revision": self.REVISION,
+                    "data_files": {"test": f"{self.BENCH_DIR}/question.jsonl"},
+                },
+            }
+        )
+        return config
