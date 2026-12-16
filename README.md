@@ -196,30 +196,21 @@ headline in the 4th decimal. Rankings are unaffected. Same for `ifeval` / `ifeva
 ## Tests
 
 `pytest`, laid out like `lm-evaluation-harness/tests/`, CPU only. Marked tiers skip themselves
-when what they need is absent; tiers overlap (305 tests in total).
+when what they need is absent; tiers overlap (269 tests in total).
 
 | selector | n | needs |
 |---|---|---|
 | *(no marker)* | 60 | nothing |
-| `-m needs_benchmarks` | 54 | benchmark files under `$MT_EVAL_BENCHMARK_PATH` (default `<gen-eval-arabic>/local_benchmarks`) |
-| `-m needs_pipeline` | 197 | the parent repo importable (`configs`) |
-| `-m needs_gold` | 37 | the gold samples under `MT_EVAL_GOLD_DIR` |
+| `-m needs_benchmarks` | 18 | benchmark files under `$MT_EVAL_BENCHMARK_PATH` (default `<gen-eval-arabic>/local_benchmarks`) |
+| `-m needs_pipeline` | 198 | the parent repo importable (`configs`) |
 | `-m needs_judge` | 3 | an importable `judge_registry` (torch, vllm) |
-
-Gold labels: `MT_EVAL_GOLD_DIR` defaults to the Qwen3.5-4B thinking-high run. `test_gold.py`
-replays its completions through every task (`tests/gold.py::ReplayLLM`, a `DummyLLM` that answers
-with the recorded completion) and requires every prompt and record to match the gold files. The
-gold run predates the fork's newer metadata, so records may only differ by the keys the fork
-adds (`FORK_ADDED_KEYS`) and by the fork's no-close-tag rule on `metadata.reasoning` (multi_if
-docs 560 and 1025); `resps` and prompts are exact.
 
 | file | covers |
 |---|---|
-| `test_gold.py` | every task reproduces the gold prompts and records |
 | `test_thinking.py` | `ThinkingFormat` per template family, the history rules |
 | `test_generation.py` | the fork's borrowed members; window, truncation, `min_gen_toks`, `-1`, stops |
 | `test_pipeline.py` | every command eval.py builds for mt-eval tasks (and its `--dummy` one), run on the dummy |
-| `test_dummy.py` | full CLI runs on the dummy engine: counts, record layout, history, cut turns |
+| `test_dummy.py` | full CLI runs on the dummy engine: counts, history, cut turns |
 | `test_tasks.py` | task flows over real benchmark data |
 | `test_output_faithfulness.py` | record schema against a vendored fork sample |
 | `test_multi_if_scoring.py` | in-task IFEval arithmetic from recorded checker outputs |

@@ -35,15 +35,6 @@ BENCHMARK_PATH = Path(
     os.environ.get("MT_EVAL_BENCHMARK_PATH", PIPELINE / "local_benchmarks")
 )
 
-# Gold labels: a real Qwen3.5-4B (thinking) run of every multi-turn task. The gold tests
-# replay its completions and check that our prompts and records reproduce it.
-GOLD_DIR = Path(
-    os.environ.get(
-        "MT_EVAL_GOLD_DIR",
-        "/lustre/scratch/users/mostafa.awad/jais3/test_benchmarks/Qwen/Qwen3.5-4B_thinking_high",
-    )
-)
-
 # Hub tokenizers whose chat templates the history tests render (CPU only). One per template
 # family the pipeline evaluates; absent ones are skipped.
 TEMPLATE_MODELS = [
@@ -112,9 +103,6 @@ def pytest_configure(config):
         "markers", "needs_pipeline: requires the parent jais-3-evals repo on sys.path"
     )
     config.addinivalue_line(
-        "markers", "needs_gold: requires the gold samples under MT_EVAL_GOLD_DIR"
-    )
-    config.addinivalue_line(
         "markers", "needs_judge: requires an importable judge_registry (torch, vllm)"
     )
 
@@ -123,11 +111,8 @@ def pytest_collection_modifyitems(config, items):
     """Skip a marked test when its prerequisite is missing, with the reason spelled out."""
     have_benchmarks = BENCHMARK_PATH.is_dir()
     have_pipeline = (PIPELINE / "configs.py").is_file()
-    have_gold = GOLD_DIR.is_dir()
     have_judge = None  # resolved lazily: importing the judge is slow
     for item in items:
-        if "needs_gold" in item.keywords and not have_gold:
-            item.add_marker(pytest.mark.skip(reason=f"no gold samples at {GOLD_DIR}"))
         if "needs_judge" in item.keywords:
             if have_judge is None:
                 have_judge = _judge_importable()

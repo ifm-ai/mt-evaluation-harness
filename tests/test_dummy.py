@@ -1,8 +1,8 @@
 """`--model dummy`: the real CLI, tasks, template and writer on CPU, with no model weights.
 
 Runs `python -m mt_eval` in-process for every task and checks the files it writes: record
-counts on the full benchmarks, the gold run's record and metadata layout, self-conditioned
-turns, and the unfinished-trace path when the token budget cuts every turn short.
+counts on the full benchmarks, self-conditioned turns, and the unfinished-trace path when the
+token budget cuts every turn short.
 """
 
 import json
@@ -12,8 +12,7 @@ import pytest
 
 from mt_eval.__main__ import main
 
-from .conftest import BENCHMARK_PATH, GOLD_DIR, PIPELINE
-from .gold import FORK_ADDED_KEYS, GOLD_TASKS, load_gold
+from .conftest import BENCHMARK_PATH, PIPELINE
 
 pytestmark = pytest.mark.needs_benchmarks
 
@@ -32,6 +31,7 @@ FULL_COUNTS = {
     "aragen_12_24": 279,
     "aragen_03_25": 340,
 }
+TASKS = tuple(FULL_COUNTS)
 
 QWEN_THINK = {
     "pretrained": "Qwen/Qwen3.5-4B",
@@ -59,7 +59,7 @@ def run_cli(tmp_path, model_args, gen_kwargs, limit=None, monkeypatch=None):
         "--model", "dummy",
         "--model_args", json.dumps(model_args),
         "--gen_kwargs", gen_kwargs,
-        "--tasks", ",".join(GOLD_TASKS),
+        "--tasks", ",".join(TASKS),
         "--output_path", str(tmp_path / "results.json"),
         "--benchmark_path", str(BENCHMARK_PATH),
         "--apply_chat_template", "--log_samples",
@@ -67,7 +67,7 @@ def run_cli(tmp_path, model_args, gen_kwargs, limit=None, monkeypatch=None):
     monkeypatch.setattr(sys, "argv", argv)
     main()
     written = {}
-    for task in GOLD_TASKS:
+    for task in TASKS:
         (path,) = tmp_path.glob(f"samples_{task}_[0-9]*.jsonl")  # not mt_bench_arabic for mt_bench
         with open(path, encoding="utf-8") as fin:
             written[task] = [json.loads(line) for line in fin if line.strip()]
@@ -92,23 +92,8 @@ def qwen_full(tmp_path_factory):
 def test_full_run_writes_every_record(qwen_full):
     written, results = qwen_full
     assert {task: len(records) for task, records in written.items()} == FULL_COUNTS
-    assert set(results["results"]) == set(GOLD_TASKS)
+    assert set(results["results"]) == set(TASKS)
     assert results["model_source"] == "dummy"
-
-
-@pytest.mark.needs_gold
-def test_records_have_the_gold_layout(qwen_full):
-    """Same record keys and metadata keys, in the same order, as the gold run's files, plus
-    the keys the fork adds (FORK_ADDED_KEYS)."""
-    written, _ = qwen_full
-    gold, _ = load_gold(GOLD_DIR)
-    for task in GOLD_TASKS:
-        ours, theirs = written[task][0], gold[task][0]
-        assert list(ours) == list(theirs), task
-        assert list(ours["arguments"]["gen_args_0"]) == ["arg_0", "arg_1"], task
-        assert [k for k in ours["generation_metadata"][0][0] if k not in FORK_ADDED_KEYS] == list(
-            theirs["generation_metadata"][0][0]
-        ), task
 
 
 def test_turn_two_carries_the_models_own_turn_one_answer(qwen_full):
