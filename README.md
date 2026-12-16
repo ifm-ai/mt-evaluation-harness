@@ -43,7 +43,7 @@ local and sbatch runs alike. For a direct `mt-eval` call, run it from that direc
 no runner script here.
 
 ```bash
-python eval.py --sbatch --think google/gemma-4-E4B-it \
+python eval.py --sbatch --venv <path-to-venv> --think google/gemma-4-E4B-it \
     --tasks mt_bench mt_bench_arabic multichallenge \
     --results-path /jais3/eval/results_optimized
 ```

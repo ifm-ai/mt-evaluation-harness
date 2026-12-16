@@ -32,7 +32,7 @@ mt_eval = "mt_eval.__main__:main"
 [project.optional-dependencies]
 dev = ["pytest", "pytest-xdist"]
 hf = ["transformers>=4.1", "torch>=1.8"]
-vllm = ["vllm>=0.4.2"]
+vllm = ["vllm>=0.18"]
 # Multi-IF reuses lm-eval's canonical IFEval checkers, which need these. Mirrors lm-eval's
 # own `ifeval` extra; already present in the eval venvs, declared here for a fresh env.
 ifeval = ["langdetect", "immutabledict", "nltk>=3.9.1"]
