@@ -19,6 +19,9 @@ Without it, jobs fail with `mt-eval: command not found`.
 
 `--no-deps` matters: these venvs carry patched vLLM builds that dependency resolution can replace.
 `pyproject.toml` declares no hard runtime dependencies and imports `transformers`/`vllm` lazily.
+mt_eval does require the lm-evaluation-harness fork (`lm_eval`), already installed in every eval
+venv: it reuses the fork's argument parsing, stop handling and post-processing, and writes its
+files with the fork's `EvaluationTracker`.
 
 The editable finder pins one absolute path regardless of where you launch from, so install from
 the shared checkout. To run another copy:
@@ -29,11 +32,18 @@ PYTHONPATH=<your-copy>/mt-evaluation-harness python -m mt_eval --model vllm …
 
 ## Usage
 
+Benchmark data is read from the current directory, one subdirectory per benchmark:
+`MultiChallenge/`, `MT_Bench/`, `aragen/`. `multi_if` and `mt_bench_arabic` load from Hugging
+Face instead, at a pinned commit. `eval.py` runs
+mt-eval from its `--benchmark-path` (default `<gen-eval-arabic>/local_benchmarks`), for
+local and sbatch runs alike. For a direct `mt-eval` call, run it from that directory or pass
+`--benchmark_path`.
+
 `eval.py --sbatch` builds the whole job wrap (env, venv, results dir, harness command); there is
 no runner script here.
 
 ```bash
-python eval.py --sbatch --think google/gemma-4-E4B-it \
+python eval.py --sbatch --venv <path-to-venv> --think google/gemma-4-E4B-it \
     --tasks mt_bench mt_bench_arabic multichallenge \
     --results-path /jais3/eval/results_optimized
 ```
@@ -54,13 +64,34 @@ mt-eval --model vllm --apply_chat_template --log_samples --trust_remote_code \
 ```
 
 `--model_args` takes the JSON `helpers.get_model_args` produces, or lm-eval csv `k=v`.
-Wrapper-consumed keys: `pretrained`, `max_model_len`, `enable_thinking`, `chat_template_args`
-(`{"reasoning_effort": "low"|"high"}` for jais-3/xllm), `think_end_token`,
-`log_completion_metadata`, `history_assistant_wrap`; everything else goes to `vllm.LLM`.
+Model args read by mt-eval, with the fork's `vllm` names, defaults and checks: `pretrained`,
+`max_model_len` (`-1`: the engine picks the window), `enable_thinking` (requires
+`think_end_token`), `chat_template_args` (`{"reasoning_effort": "low"|"high"}` for
+jais-3/xllm), `think_end_token`, `log_completion_metadata`, `max_gen_toks`, `truncation_side`
+(`none`|`left`|`right`|`middle`), `min_gen_toks`, `trust_remote_code`; everything else goes to
+`vllm.LLM`.
 `helpers.get_ckpt_venv` is the source of truth for the venv. In `think_end_token`, note the
 doubled backslashes: inside JSON a lone `\|` is an invalid escape.
 
 Judge and merge as usual afterwards.
+
+### Dummy engine (CPU, no vLLM)
+
+`--model dummy` swaps only the vLLM engine for `mt_eval/models/dummy.py`: the real tokenizer and chat
+template still build every prompt, so the files have the same layout as a real run. The dummy
+answers `dummy reasoning <n>` + the template's closing tag + `dummy answer <n>` when the prompt
+thinks, `dummy answer <n>` otherwise, and cuts at `max_gen_toks` (`finish_reason: length`).
+All six tasks run in about 10 s:
+
+```bash
+mt-eval --model dummy --apply_chat_template --log_samples \
+  --model_args '{"pretrained": "inception42/Jais-3-0.9B", "trust_remote_code": true,
+                 "chat_template_args": {"reasoning_effort": "low"}}' \
+  --tasks mt_bench,multichallenge --output_path /tmp/dummy/results.json
+```
+
+Without `--model_args` (the command eval.py's `--dummy` builds) the dummy uses lm-eval's own
+dummy tokenizer (`lm_eval.models.dummy.DummyLM.tokenizer_name`).
 
 ### Context budget
 
@@ -74,12 +105,15 @@ window, `per_turn` is divided instead. Single-turn tasks are unaffected.
 
 ```
 mt_eval/
-  __main__.py    lm-eval-compatible CLI (python -m mt_eval)
-  model.py       MultiTurnLM: vLLM + tokenizer, chat template, thinking config, history wrap,
-                 stop handling, completion metadata
-  thinking.py    trace/answer split + thinking-field history shapes
-  io.py          samples_*.jsonl / results_*.json schema + writers
-  tasks/         registry + base Task; one directory per benchmark, importing it registers it
+  __main__.py      lm-eval-compatible CLI (python -m mt_eval): parse, build the model, save
+  evaluator.py     run tasks -> results dict + sample records (like lm_eval.evaluator)
+  io.py            sample records + results dict, written by lm_eval's EvaluationTracker
+  models/          laid out like lm_eval.models
+    multiturn.py   MultiTurnLM: engine (vLLM or dummy) + tokenizer, chat template, stop
+                   handling, context fitting, completion metadata
+    dummy.py       DummyLLM: CPU stand-in for vllm.LLM (--model dummy)
+    thinking.py    ThinkingFormat (read from the template), trace/answer split, history messages
+  tasks/           registry + base Task; one directory per benchmark, importing it registers it
 pyproject.toml   packaging + the mt-eval console script
 tests/           pytest suite; tests/testdata holds the fixtures
 ```
@@ -87,43 +121,73 @@ tests/           pytest suite; tests/testdata holds the fixtures
 ## Thinking and grading policy
 
 What a thinking generation contributes to history versus to judging. History is
-`mt_eval/thinking.py`; grading is `judge_registry/utils.py` in the parent repo.
+`mt_eval/models/thinking.py`; grading is `judge_registry/utils.py` in the parent repo.
 
-Templates disagree on how a prior assistant turn carries reasoning, so `resolve_history_key`
-renders a sentinel through the template and checks whether it comes back: xllm/jais-3 accepts a
-structured `think` / `think_fast` / `think_faster` field, ifm/bbq requires one, gemma-4 takes none.
-The field must match the effort (`high → think`, `medium → think_fast`, `low → think_faster`),
-since the generation prompt has already opened that effort's tag. The structured field and the
-empty-tag `history_assistant_wrap` are alternatives, never both.
+### Reading the format from the template
 
-1. Closing tag present: split into trace + answer. Trace to the thinking field, answer to visible
+Templates disagree on how an earlier assistant turn carries reasoning: Qwen and K2-Think drop it,
+ifm (Jais-3, K2-Horizon) and K2-V2 render it, and each reads a different message field
+(`reasoning_content`, `think`, `think_fast`, `think_faster`, `reasoning`). No tag list is
+hardcoded. `ThinkingFormat` renders a final assistant turn `{content: ANSWER, <field>: TRACE}` for
+every field the template mentions, and keeps the fields whose trace is rendered before the answer.
+From that render it reads:
+
+- `field`: the message key that carries the trace. If several fit, the one whose opening tag
+  ends the generation prompt wins, so the field follows the effort the prompt opened
+  (`<ifm|think_faster>` at low effort selects `think_faster`).
+- `opener`: the tag the generation prompt ends with when it opens thinking (Qwen3.5
+  `<think>\n`); `None` when the model opens it itself (Qwen3) or the prompt closes it.
+- `closer`: the closing tag the template uses.
+
+Fallback, used only when the template renders no trace at all (Olmo-3): if the prompt ends with
+`<X>` and `think_end_token` matches `</X>`, `<X>` is the opener. A warning is printed if
+`think_end_token` does not match the closer the template uses.
+
+### Generation: the fork's own rules
+
+Everything a single generation shares with an lm-eval `vllm` run is the fork's code, not a
+copy: `MultiTurnLM` borrows the fork's `VLLM` methods (`_FORK_METHODS` in
+`models/multiturn.py`). Both harnesses therefore resolve gen kwargs, fit each prompt into the
+window (`max_model_len`, `truncation_side`, `min_gen_toks`), split a completion at the last
+`think_end_token` match and write the same completion metadata, including `truncated`,
+`token_count_method` and the per-request window plan (`prompt_token_count`,
+`prompt_truncated`, `max_gen_toks`, ...). With thinking on, only eos stops the engine; task
+stops are cut from the answer afterwards. Without vLLM installed (CPU, `--model dummy`) the
+fork's module is imported against placeholder `vllm` modules that are removed right after.
+
+The split, as the fork does it: a closing tag splits trace and answer; no closing tag and
+`finish_reason == "length"` is an unfinished trace (`truncated`, empty answer); no closing tag
+and a normal stop is a direct answer.
+
+### History rule
+
+Every earlier assistant turn goes through the template as `{content: answer, <field>: trace}`.
+The template decides whether the trace is shown, hidden, or wrapped, so a turn is rendered
+exactly as the model was trained to see it. Scripted turns (multichallenge, aragen gold answers)
+are passed unchanged.
+
+1. Closing tag present: split into trace + answer. Trace to the thinking field, answer to
    content.
 2. *(parent)* Grade the answer only, not the trace or tags.
 3. *(parent)* No answer extractable: judge the reasoning instead, truncated to its last
-   `REASONING_TAIL_NUM_CHARS_TO_KEEP` characters. Judging only; the trace stays out of visible
-   content.
-4. An unclosed trace used as the judging fallback still goes in the thinking field for later
-   turns: `{"role": "assistant", "content": "", "think": raw_reasoning}`.
-5. Low-effort SFT closes thinking in the prompt, so a completion with no closing tag is a direct
-   answer, not unfinished reasoning. `missing_close_trace` tells this from rule 6 by the metadata
-   and the rendered prompt.
-6. BBQ reasons at low and high effort. Closing tag: split, grade the answer. No closing tag: raw
-   generation is unfinished reasoning, judged as the fallback and kept in the thinking field.
-7. Judge input and history content are independent:
+   `REASONING_TAIL_NUM_CHARS_TO_KEEP` characters. Judging only; the trace stays out of content.
+4. Unfinished reasoning goes to the thinking field with empty content:
+   `{"content": "", <field>: raw}`. Unfinished means the fork marked it `truncated`, or it
+   stopped without a closing tag although the prompt opened thinking: the model ended inside
+   its trace. That second case is the one history-only rule (`unfinished_trace`); the fork
+   calls it a direct answer, which only changes `metadata.reasoning`, not `resps`.
+5. No closing tag and thinking was not open (low effort closes it in the prompt, or
+   `enable_thinking=False`): the completion is a direct answer and goes to content.
+6. Judge input and history are independent:
 
    | | judge input | history content | history thinking |
    |---|---|---|---|
    | completed response | final answer | final answer | completed trace |
    | unfinished reasoning | raw trace | *(empty)* | raw trace |
+   | direct answer | completion | completion | *(empty)* |
 
-`mt_eval`'s closing-tag set is wider than `configs.THINKING_CLOSING_TAGS`, which misses
-`</ifm|think_fast>` / `</ifm|think_faster>`; without the superset an ifm template at medium/low
-effort leaks the whole trace into the answer.
-
-Two fork differences, invisible downstream: thinking metadata is keyed on `think_end_token` alone
-rather than `enable_thinking OR think_end_token`, avoiding the `reasoning_effort=low` artifact
-where `resps[0][0]` is `""`; and context-window fitting caps `max_tokens` directly instead of
-relying on lm-eval's no-op truncation plus vLLM's clamp.
+`configs.THINKING_CLOSING_TAGS` in the parent misses `</ifm|think_fast>`; `ThinkingFormat` warns
+when `think_end_token` does not cover the template's closer.
 
 In-task scoring reuses lm-eval's IFEval checkers, which call `langdetect.detect()`. That samples,
 so scores are not bit-reproducible: ~0.3% of records flip between identical runs, moving the
@@ -131,27 +195,37 @@ headline in the 4th decimal. Rankings are unaffected. Same for `ifeval` / `ifeva
 
 ## Tests
 
-`pytest`, laid out like `lm-evaluation-harness/tests/`. Marked tiers skip themselves when what
-they need is absent.
+`pytest`, laid out like `lm-evaluation-harness/tests/`, CPU only. Marked tiers skip themselves
+when what they need is absent; tiers overlap (269 tests in total).
 
 | selector | n | needs |
 |---|---|---|
-| *(unmarked)* | 48 | nothing |
-| `-m needs_benchmarks` | 8 | benchmark files under `LOCAL_BENCHMARK_PATH` |
-| `-m needs_pipeline` | 3 | the parent repo importable |
-| `-m needs_checkpoints` | 59 | a real tokenizer from `/jais3/checkpoints` (CPU-only) |
+| *(no marker)* | 60 | nothing |
+| `-m needs_benchmarks` | 18 | benchmark files under `$MT_EVAL_BENCHMARK_PATH` (default `<gen-eval-arabic>/local_benchmarks`) |
+| `-m needs_pipeline` | 198 | the parent repo importable (`configs`) |
+| `-m needs_judge` | 3 | an importable `judge_registry` (torch, vllm) |
 
-`test_thinking_policy.py` covers the rules above; `test_output_faithfulness.py` the record schema
-against a vendored fork sample; `test_tasks.py` the task flows over real benchmark data;
-`test_multi_if_scoring.py` pins in-task IFEval arithmetic using recorded checker outputs;
-`test_thinking_history_templates.py` renders history through each family's real template.
+| file | covers |
+|---|---|
+| `test_thinking.py` | `ThinkingFormat` per template family, the history rules |
+| `test_generation.py` | the fork's borrowed members; window, truncation, `min_gen_toks`, `-1`, stops |
+| `test_pipeline.py` | every command eval.py builds for mt-eval tasks (and its `--dummy` one), run on the dummy |
+| `test_dummy.py` | full CLI runs on the dummy engine: counts, history, cut turns |
+| `test_tasks.py` | task flows over real benchmark data |
+| `test_output_faithfulness.py` | record schema against a vendored fork sample |
+| `test_multi_if_scoring.py` | in-task IFEval arithmetic from recorded checker outputs |
+
+Templates are read from the HF cache (`HF_HOME`, `HF_HUB_OFFLINE=1`); a model missing from the
+cache is skipped. A working env: python 3.12 with this package, the fork
+(`../lm-evaluation-harness`), `transformers`, `datasets`, `langdetect`, `immutabledict`, `nltk`,
+`pytest` (no torch or vllm needed).
 
 `conftest.py` owns markers, skip reasons and fixtures, and puts this checkout ahead of the
 installed `mt_eval` on `sys.path`.
 
 ## Adding a task
 
-1. Stage the data under `LOCAL_BENCHMARK_PATH` in its own subdirectory.
+1. Stage the data in its own subdirectory of the benchmarks directory.
 2. Create `mt_eval/tasks/<name>/` with `task.py` and an `__init__.py` holding
    `from . import task`.
 3. In `task.py`: subclass `Task`, set `NAME` (becomes the samples filename and results key) and

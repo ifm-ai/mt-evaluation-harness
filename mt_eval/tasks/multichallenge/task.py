@@ -5,8 +5,8 @@ ending on a USER turn; the model generates ONLY the final assistant turn given t
 multi-turn history (one generation per doc, not self-conditioned). This is the faithful
 replacement for the flattened-transcript lm-eval task of the same name: instead of
 rendering the conversation as a "User:/Assistant:" transcript inside a single user
-message, the history is passed as actual chat-template turns (with the model wrapper's
-history-assistant thinking-tag wrap keeping prior turns on-distribution).
+message, the history is passed as actual chat-template turns, rendered by the model's own
+template (thinking.ThinkingHistory).
 
 Downstream is unchanged: doc/target carry the same fields as the lm-eval task
 (doc=raw dataset row, target=PASS_CRITERIA), so judge_registry's multichallenge prompt builder
@@ -15,7 +15,7 @@ and writes acc,none = pass-rate.
 """
 
 from .. import Task, read_jsonl, register
-from ...thinking import ThinkingHistory
+from ...models.thinking import ThinkingHistory
 
 
 @register
@@ -29,19 +29,18 @@ class MultiChallenge(Task):
         return docs[: self.limit] if self.limit else docs
 
     def run(self, model, cli_gen_kwargs: dict) -> list:
-        docs = self.load_docs()
+        docs = self.docs()
         gen_kwargs = self.merged_gen_kwargs(cli_gen_kwargs)
         print(f"[mt_eval] {self.NAME}: {len(docs)} conversations", flush=True)
 
-        # The history is dataset-scripted, so its assistant turns carry no thinking trace of
-        # the model's own. Templates that take a thinking field still need it present (ifm/bbq
-        # raises without it); an empty one renders the empty tag pair, which is the same
-        # on-distribution shape the empty-tag wrap produces for the other templates.
-        with ThinkingHistory(model) as history:
-            conversations = [
-                [history.message(turn) for turn in doc["CONVERSATION"]] for doc in docs
-            ]
-            generations = model.generate_batch(conversations, gen_kwargs)
+        # The history is dataset-scripted, so its assistant turns carry no trace of the model's
+        # own: the text is passed unchanged, with an empty thinking field where the template
+        # has one (ifm/Jais-3 require it), and the template renders it.
+        history = ThinkingHistory(model)
+        conversations = [
+            [history.message(turn) for turn in doc["CONVERSATION"]] for doc in docs
+        ]
+        generations = model.generate_batch(conversations, gen_kwargs, task=self.NAME)
 
         return [
             self.record(

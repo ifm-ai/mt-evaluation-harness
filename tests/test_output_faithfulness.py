@@ -8,11 +8,14 @@ order and hashes. The reference is vendored in tests/testdata (see conftest).
 
 import json
 import re
+import tempfile
+from pathlib import Path
 
 import pytest
 
 from mt_eval.io import make_sample_record
-from mt_eval.model import THINKING_CLOSING_TAGS
+
+from .conftest import save_with_tracker
 
 # the 8 keys thinking mode adds on top of the 4 non-thinking ones; deliberately WITHOUT
 # answer_before_post_processing, which newer fork code emits but the reference does not
@@ -35,8 +38,9 @@ THINKING_EXTRA_METADATA = {
 
 
 def rebuild(reference):
-    """Feed a reference record's own fields back through our writer."""
-    return make_sample_record(
+    """Feed a reference record's own fields back through our record builder and the writer
+    (lm-eval's EvaluationTracker), and return the record as written to disk."""
+    record = make_sample_record(
         doc_id=reference["doc_id"],
         doc=reference["doc"],
         target=reference["target"],
@@ -47,6 +51,8 @@ def rebuild(reference):
         metric_name=reference["metrics"][0],
         filter_key=reference["filter"],
     )
+    with tempfile.TemporaryDirectory() as out_dir:
+        return save_with_tracker({"task": [record]}, Path(out_dir))["task"][0]
 
 
 @pytest.fixture(params=["non_thinking", "thinking"])
@@ -94,8 +100,8 @@ def rejoined(reference_thinking):
         + "\n\n"
         + reference_thinking["resps"][0][0]
     )
-    matches = list(re.finditer(THINKING_CLOSING_TAGS, raw))
-    assert matches, "the reference's own closing tag must match THINKING_CLOSING_TAGS"
+    matches = list(re.finditer(metadata["think_end_token"], raw))
+    assert matches, "the reference's own closing tag must match its think_end_token"
     return raw, matches[-1], metadata
 
 
@@ -131,6 +137,7 @@ def test_samples_filename_matches_the_resume_regex(task):
 
 
 @pytest.mark.needs_pipeline
+@pytest.mark.needs_judge
 def test_get_taskname_agrees_with_the_pipeline(pipeline_on_path):
     """Assert against the real implementation, not our restatement of it."""
     from judge_registry.utils import get_taskname
@@ -140,6 +147,7 @@ def test_get_taskname_agrees_with_the_pipeline(pipeline_on_path):
 
 
 @pytest.mark.needs_pipeline
+@pytest.mark.needs_judge
 def test_reference_record_survives_the_judge_response_extraction(
     pipeline_on_path, reference_thinking
 ):

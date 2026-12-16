@@ -9,30 +9,45 @@ so the pipeline can route a multi-turn task here by swapping the executable only
         --output_path <ckpt_results_dir>/results.json \
         --apply_chat_template --log_samples --seed 42 [--limit N]
 
-Unused-but-accepted lm-eval flags (--batch_size, --device, --verbosity,
---confirm_run_unsafe_code, ...) are recorded in the results config block and otherwise
-ignored: vLLM continuous batching handles scheduling, and multi-turn tasks are always
-chat-templated.
+The pipeline's dummy smoke test (eval.py --dummy) runs the same command with `--model dummy`
+and no --model_args / --gen_kwargs; the dummy then uses lm-eval's own dummy tokenizer.
+
+Unused-but-accepted lm-eval flags (--batch_size, --device, --confirm_run_unsafe_code,
+--use_cache, ...) are recorded in the results config block and otherwise ignored: vLLM
+continuous batching handles scheduling, and multi-turn tasks are always chat-templated.
+--verbosity sets lm-eval's log level, which also shows the fork's per-task window summaries.
 """
 
 import argparse
-import json
+import os
+import sys
 import time
+import traceback
 
-from .io import OutputWriter, build_results_dict, compute_task_hash
-from .model import MultiTurnLM, parse_model_args, simple_parse_args_string
-from .tasks import TASK_REGISTRY, get_task
+from lm_eval.loggers import EvaluationTracker
+from lm_eval.utils import setup_logging, simple_parse_args_string
+
+from .evaluator import evaluate, load_tasks
+from .models import MultiTurnLM, parse_model_args
+from .tasks import TASK_REGISTRY
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
         prog="mt_eval", description="Multi-turn, LLM-judged benchmark generation harness"
     )
-    parser.add_argument("--model", default="vllm", choices=["vllm"])
+    parser.add_argument(
+        "--model",
+        default="vllm",
+        choices=["vllm", "dummy"],
+        help="vllm, or dummy: a CPU stand-in for the vLLM engine (no GPU, no weights) that runs "
+        "the real tokenizer, chat template and task code",
+    )
     parser.add_argument(
         "--model_args",
-        required=True,
-        help="JSON object (as built by the pipeline's helpers.get_model_args) or lm-eval csv k=v",
+        default=None,
+        help="JSON object (as built by the pipeline's helpers.get_model_args) or lm-eval csv k=v; "
+        "required unless --model dummy (default: lm-eval's dummy tokenizer)",
     )
     parser.add_argument(
         "--gen_kwargs", default="", help="lm-eval csv k=v, e.g. 'temperature=1.0,do_sample=True'"
@@ -48,7 +63,8 @@ def parse_args():
     parser.add_argument(
         "--benchmark_path",
         default=None,
-        help="override LOCAL_BENCHMARK_PATH (default /jais3/data/jais_2/benchmarks)",
+        help="benchmark data directory (default: the current directory; eval.py runs "
+        "mt-eval from its --benchmark-path)",
     )
     # lm-eval compatibility flags
     parser.add_argument("--apply_chat_template", action="store_true")
@@ -59,15 +75,30 @@ def parse_args():
     parser.add_argument("--batch_size", default="auto")
     parser.add_argument("--device", default=None)
     parser.add_argument("--verbosity", default="INFO")
-    return parser.parse_args()
+    parser.add_argument("--use_cache", default=None, help="accepted; no response cache")
+    args = parser.parse_args()
+    if args.model_args is None and args.model != "dummy":
+        parser.error("--model_args is required unless --model dummy")
+    return args
+
+
+def default_dummy_model_args() -> dict:
+    """lm-eval's dummy model has no model args; its tokenizer renders our prompts."""
+    from lm_eval.models.dummy import DummyLM
+
+    return {"pretrained": DummyLM.tokenizer_name}
 
 
 def main():
     args = parse_args()
     start_unix = time.time()
-    start = time.perf_counter()
+    # starts the evaluation timer, like lm-eval's CLI
+    tracker = EvaluationTracker(output_path=args.output_path)
 
-    model_args = parse_model_args(args.model_args)
+    setup_logging(args.verbosity.upper())
+    model_args = (
+        parse_model_args(args.model_args) if args.model_args else default_dummy_model_args()
+    )
     gen_kwargs = simple_parse_args_string(args.gen_kwargs) if args.gen_kwargs else {}
     task_names = [t.strip() for t in args.tasks.split(",") if t.strip()]
     for name in task_names:
@@ -75,6 +106,11 @@ def main():
             raise SystemExit(
                 f"Unknown task {name!r}. Available: {sorted(TASK_REGISTRY)}"
             )
+    if args.use_cache:
+        print(
+            f"[mt_eval] NOTE: --use_cache {args.use_cache} is ignored (no response cache)",
+            flush=True,
+        )
     if not args.apply_chat_template:
         print(
             "[mt_eval] NOTE: multi-turn tasks are always chat-templated "
@@ -87,61 +123,53 @@ def main():
         model_args["trust_remote_code"] = True
     model_args.setdefault("seed", args.seed)
 
-    model = MultiTurnLM(system_instruction=args.system_instruction, **model_args)
+    # read every task's data before the model starts: a missing file fails in seconds
+    tasks = load_tasks(task_names, benchmark_path=args.benchmark_path, limit=args.limit)
 
-    samples_by_task, task_results, task_configs = {}, {}, {}
-    task_versions, higher_is_better, n_samples, task_hashes = {}, {}, {}, {}
-    for name in task_names:
-        task = get_task(name, benchmark_path=args.benchmark_path, limit=args.limit)
-        samples = task.run(model, gen_kwargs)
-        samples_by_task[name] = samples
-        # MT-Bench emits 2 records per question; n-samples counts records, like lm-eval
-        # counts requests' docs
-        task_results[name] = task.results_entry(len(samples))
-        task_configs[name] = task.task_config()
-        task_versions[name] = task.VERSION
-        higher_is_better[name] = task.higher_is_better()
-        n_samples[name] = {"original": len(samples), "effective": len(samples)}
-        task_hashes[name] = compute_task_hash(samples)
-        print(f"[mt_eval] {name}: {len(samples)} sample records", flush=True)
-
-    config_block = {
-        "model": args.model,
-        "model_args": model_args,
-        "batch_size": str(args.batch_size),
-        "batch_sizes": [],
-        "device": args.device,
-        "use_cache": None,
-        "limit": args.limit,
-        "bootstrap_iters": 100000,
-        "gen_kwargs": gen_kwargs,
-        "random_seed": args.seed,
-        "numpy_seed": args.seed,
-        "torch_seed": args.seed,
-        "fewshot_seed": args.seed,
-    }
-    results = build_results_dict(
-        task_results=task_results,
-        system_instruction=args.system_instruction,
-        task_configs=task_configs,
-        task_versions=task_versions,
-        higher_is_better=higher_is_better,
-        n_samples=n_samples,
-        config_block=config_block,
-        model_info=model.model_info(),
-        task_hashes=task_hashes,
-        start_unix=start_unix,
-        total_seconds=time.perf_counter() - start,
-    )
-
-    writer = OutputWriter(args.output_path, model_args["pretrained"])
-    results_file = writer.write(results, samples_by_task)
-    print(f"[mt_eval] wrote {results_file}", flush=True)
-    for name in task_names:
-        print(
-            f"[mt_eval] wrote {writer.dir / f'samples_{name}_{writer.date_id}.jsonl'}",
-            flush=True,
+    try:
+        model = MultiTurnLM(
+            engine=args.model, system_instruction=args.system_instruction, **model_args
         )
+
+        config_block = {
+            "model": args.model,
+            "model_args": model_args,
+            "batch_size": str(args.batch_size),
+            "batch_sizes": [],
+            "device": args.device,
+            "use_cache": args.use_cache,
+            "limit": args.limit,
+            "bootstrap_iters": 100000,
+            "gen_kwargs": gen_kwargs,
+            "random_seed": args.seed,
+            "numpy_seed": args.seed,
+            "torch_seed": args.seed,
+            "fewshot_seed": args.seed,
+        }
+        results, samples_by_task = evaluate(
+            model, tasks, gen_kwargs, config_block, start_unix=start_unix
+        )
+
+        chat_template = model.tokenizer.chat_template
+        tracker.general_config_tracker.log_experiment_args(
+            model_source=args.model,
+            model_args=model_args,
+            system_instruction=args.system_instruction,
+            chat_template=chat_template if isinstance(chat_template, str) else None,
+            fewshot_as_multiturn=False,
+        )
+        tracker.save_results_aggregated(results=results, samples=samples_by_task)
+        for name in task_names:
+            tracker.save_results_samples(task_name=name, samples=samples_by_task[name])
+        print(f"[mt_eval] wrote results and samples to {args.output_path}", flush=True)
+    except BaseException:
+        # vLLM's engine runs in a child process; after an error, a normal interpreter exit can
+        # hang waiting for it, so the Slurm job never ends and keeps its GPUs. Exit directly:
+        # the job script then ends and Slurm stops the engine process with it.
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
 
 
 if __name__ == "__main__":
